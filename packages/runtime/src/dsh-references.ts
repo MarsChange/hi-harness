@@ -2,27 +2,35 @@ import { posix, win32 } from 'node:path';
 import { ApplicationError, type SessionReferenceProvider } from '@hh/contracts';
 import { WorkspaceError, type Harness } from '@hh/harness-adapter';
 
+const defaultMaxSearchPages = 5;
+
 /** ACP session/list has one native cursor across projects and exposes metadata only. */
 export function dshReferences(
   profileId: string,
   resource: () => Promise<Harness>,
+  options?: { maxSearchPages?: number },
 ): SessionReferenceProvider {
+  const maxPages = options?.maxSearchPages ?? defaultMaxSearchPages;
   return {
     id: 'dsh:' + profileId,
     profileId,
     label: 'DeepSeek Harness',
     iconUrl: '/source-deepseek.svg',
     searchable: true,
-    async list(query, cursor) {
+    async list(query, cursor, listOptions) {
+      listOptions?.signal?.throwIfAborted();
       const harness = await resource();
       const visited = new Set<string>();
+      let pages = 0;
       do {
+        listOptions?.signal?.throwIfAborted();
         if (cursor) visited.add(cursor);
         const page = await harness.searchHistory({
           allProjects: true,
           query,
           ...(cursor ? { cursor } : {}),
         });
+        pages += 1;
         cursor = page.nextCursor;
         if (cursor && visited.has(cursor)) throw new Error('ACP history cursor did not advance');
         const items = page.items.map(({ nativeSessionId, title, cwd, updatedAt }) => ({
@@ -38,7 +46,9 @@ export function dshReferences(
             : {}),
           ...(updatedAt === undefined ? {} : { updatedAt: new Date(updatedAt).toISOString() }),
         }));
-        if (items.length || !query) return { items, ...(cursor ? { nextCursor: cursor } : {}) };
+        if (items.length || !query || pages >= maxPages) {
+          return { items, ...(cursor ? { nextCursor: cursor } : {}) };
+        }
       } while (cursor);
       return { items: [] };
     },

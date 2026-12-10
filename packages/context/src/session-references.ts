@@ -53,8 +53,12 @@ export function createSessionReferenceService(options: {
         }),
       );
     },
-    async list(context, input) {
-      return (await provider(context, input.sourceId)).list(input.query ?? '', input.cursor);
+    async list(context, input, listOptions) {
+      return (await provider(context, input.sourceId)).list(
+        input.query ?? '',
+        input.cursor,
+        listOptions,
+      );
     },
     async projects(context, { sourceId, ...query }) {
       const source = await provider(context, sourceId);

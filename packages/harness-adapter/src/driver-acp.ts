@@ -32,7 +32,10 @@ import { serveAcpTools } from './driver-acp-tools.js';
 import { AcpTurn } from './driver-acp-turn.js';
 import { modelSelectionSchema } from './models.js';
 
-export type { SessionInfo as AcpSessionInfo } from '@agentclientprotocol/sdk';
+export type {
+  InitializeResponse as AcpInitializeResponse,
+  SessionInfo as AcpSessionInfo,
+} from '@agentclientprotocol/sdk';
 
 export interface AcpDriverOptions {
   cwd: string;
@@ -253,18 +256,30 @@ export class AcpDriver implements DriverPort {
         version: available ? initialized.agentInfo!.version : null,
         availability: available ? 'ready' : 'unavailable',
         ...(!available ? { unavailableReason: this.name + ' ACP connection unavailable' } : {}),
-        capabilities: {
-          ...this.capabilities,
-          tools: caps?.mcpCapabilities?.http === true,
-          resume: !!(caps?.sessionCapabilities?.resume || caps?.loadSession),
-          interrupt: true,
-          steer: false,
-          nativeApprovals: 'run',
-          resourceLinks: true,
-          imageInput: available && Boolean(caps?.promptCapabilities?.image),
-        },
+        capabilities: this.extendCapabilities(
+          {
+            ...this.capabilities,
+            tools: caps?.mcpCapabilities?.http === true,
+            resume: !!(caps?.sessionCapabilities?.resume || caps?.loadSession),
+            interrupt: true,
+            steer: false,
+            nativeApprovals: 'run',
+            resourceLinks: true,
+            imageInput: available && Boolean(caps?.promptCapabilities?.image),
+          },
+          initialized,
+          available,
+        ),
       },
     };
+  }
+
+  protected extendCapabilities(
+    capabilities: HarnessInfo['capabilities'],
+    _initialized: InitializeResponse | undefined,
+    _available: boolean,
+  ): HarnessInfo['capabilities'] {
+    return capabilities;
   }
 
   describe(): Promise<HarnessInfo> {

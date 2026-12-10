@@ -3,10 +3,17 @@ import { open, readdir, realpath } from 'node:fs/promises';
 import { join } from 'node:path';
 import { pipeline } from 'node:stream/promises';
 import { createZstdDecompress } from 'node:zlib';
-import { WorkspaceError } from '@hh/harness-adapter/driver';
+import {
+  WorkspaceError,
+  formatReferenceTurn,
+  referenceTurnSeparator,
+} from '@hh/harness-adapter/driver';
 
 const maxTranscriptBytes = 16 * 1024 * 1024;
 const maxRecordBytes = 64 * 1024 * 1024;
+const earlySkipBytes = 64 * 1024;
+const headPreviewBytes = 4096;
+const separatorBytes = Buffer.byteLength(referenceTurnSeparator);
 type Message = { id: string; role: 'user' | 'assistant'; text: string };
 
 const zstdMagic = Buffer.from([0x28, 0xb5, 0x2f, 0xfd]);
@@ -106,30 +113,62 @@ async function readArchive(home: string, id: string, cwd: string): Promise<Messa
       }
       const msg = visibleMessage(row, version);
       if (!msg) return;
-      size +=
-        Buffer.byteLength(msg.text) + Buffer.byteLength('用户：\n') + (messages.length ? 2 : 0);
+      size += Buffer.byteLength(formatReferenceTurn(msg)) + (messages.length ? separatorBytes : 0);
       if (size > maxTranscriptBytes)
         throw new WorkspaceError('rejected', 'Session reference exceeds 16 MiB');
       messages.push(msg);
     }
+    const isLikelyDialogueHead = (head: string): boolean => {
+      const typeMatch = /"type"\s*:\s*"([^"]+)"/.exec(head);
+      if (typeMatch && typeMatch[1] !== 'user/message' && typeMatch[1] !== 'assistant/message') {
+        return false;
+      }
+      const opMatch = /"surfaceOp"\s*:\s*"([^"]+)"/.exec(head);
+      if (opMatch && opMatch[1] !== 'append') {
+        return false;
+      }
+      return true;
+    };
+    const isConfirmedDialogueHead = (head: string): boolean =>
+      /"type"\s*:\s*"(?:user|assistant)\/message"/.test(head);
     // Freeze the byte range at open. Parse one record at a time, including across zstd frames.
     const source = file.createReadStream({ end: stat.size - 1 });
     const collect = async (chunks: AsyncIterable<Buffer>) => {
       let fragments: Buffer[] = [];
       let length = 0;
+      let head = '';
+      let skipLine = false;
       for await (const chunk of chunks) {
         let start = 0;
         while (start < chunk.length) {
           const end = chunk.indexOf(10, start);
           const slice = chunk.subarray(start, end < 0 ? chunk.length : end);
           length += slice.length;
-          if (length > maxRecordBytes)
-            throw new WorkspaceError('rejected', 'DSH session record exceeds 64 MiB');
-          fragments.push(slice);
+          if (!skipLine) {
+            if (head.length < headPreviewBytes) {
+              head += slice.subarray(0, headPreviewBytes - head.length).toString('utf8');
+            }
+            if (header && length > earlySkipBytes && !isLikelyDialogueHead(head)) {
+              skipLine = true;
+              fragments = [];
+            } else if (length > maxRecordBytes) {
+              if (!header || isConfirmedDialogueHead(head)) {
+                throw new WorkspaceError('rejected', 'DSH session record exceeds 64 MiB');
+              }
+              skipLine = true;
+              fragments = [];
+            } else {
+              fragments.push(slice);
+            }
+          }
           if (end < 0) break;
-          consume(fragments.length === 1 ? slice : Buffer.concat(fragments, length));
+          if (!skipLine) {
+            consume(fragments.length === 1 ? slice : Buffer.concat(fragments, length));
+          }
           fragments = [];
           length = 0;
+          head = '';
+          skipLine = false;
           start = end + 1;
         }
       }

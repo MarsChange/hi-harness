@@ -1,5 +1,6 @@
 import {
   WorkspaceError,
+  formatReferenceContent,
   type Workspace,
   type HistoryReference,
   type HistoryReferenceContent,
@@ -470,15 +471,23 @@ export class Harness {
 
   async readReference(nativeId: string): Promise<HistoryReferenceContent> {
     this.active();
-    const reference = this.driver.readHistoryReference
-      ? await this.driver.readHistoryReference(nativeId)
-      : await this.readConversationReference(nativeId);
-    return {
-      ...reference,
-      content: reference.messages
-        .map((message) => (message.role === 'user' ? '用户：\n' : '助手：\n') + message.text)
-        .join('\n\n'),
-    };
+    return this.observer.async(
+      'api.history.readReference',
+      { 'hh.native_session.id': nativeId },
+      async () => {
+        let reference;
+        if (this.driver.readHistoryReference) {
+          await this.requireAction('searchHistory', { nativeSessionId: nativeId });
+          reference = await this.driver.readHistoryReference(nativeId);
+        } else {
+          reference = await this.readConversationReference(nativeId);
+        }
+        return {
+          ...reference,
+          content: formatReferenceContent(reference.messages),
+        };
+      },
+    );
   }
 
   private async readConversationReference(nativeId: string) {

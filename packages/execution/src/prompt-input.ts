@@ -59,14 +59,17 @@ export type PreparedPromptInput =
 export async function preparePromptInput(
   instruction: string,
   attachmentWorkspace: string | undefined,
-  { name, capabilities }: HarnessInfo,
+  { capabilities }: HarnessInfo,
 ): Promise<PreparedPromptInput> {
   if (!capabilities.resourceLinks && !capabilities.imageInput) return { kind: 'plain' };
   const extracted = extractAttachmentLinks(instruction);
   if (!extracted.attachments.length) return { kind: 'plain' };
   const blocks: PromptInputBlock[] = [];
-  // DSH's read_image tool can open a file link even when ACP cannot receive inline pixels.
-  const linkImages = name === 'dsh' && capabilities.resourceLinks && !capabilities.imageInput;
+  // Drivers with imageResourceLinks (e.g. via a native image-reading tool) can open a file link without inline pixels.
+  const linkImages =
+    Boolean(capabilities.imageResourceLinks) &&
+    Boolean(capabilities.resourceLinks) &&
+    !capabilities.imageInput;
   if (extracted.text) blocks.push({ type: 'text', text: extracted.text });
   for (const attachment of extracted.attachments) {
     const isImage = attachment.kind === 'image';

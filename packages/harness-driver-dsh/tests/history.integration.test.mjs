@@ -194,3 +194,90 @@ test('DSH refuses unavailable, mismatched, unsupported and oversized reference a
     await assert.rejects(read, { code: 'unavailable' });
   }
 });
+
+test('DSH gates imageResourceLinks on read_image availability', async (t) => {
+  const home = await mkdtemp(join(tmpdir(), 'dsh-caps-'));
+  const fixtureArgs = [
+    fileURLToPath(new URL('../../harness-adapter/tests/fixtures/acp-agent.mjs', import.meta.url)),
+    'deepseek-harness-acp',
+  ];
+  const make = (extra = {}) =>
+    createHarness('dsh', {
+      cwd: home,
+      command: process.execPath,
+      commandArgs: fixtureArgs,
+      env: { ...process.env, DSH_HOME: home },
+      ...extra,
+    });
+  const enabled = make();
+  const disabledByFlag = make({ readImage: false });
+  const disabledByTools = make({ disabledTools: ['read_image'] });
+  const disabledByArgs = make({
+    commandArgs: [...fixtureArgs, '--disallowedTools', 'read_image'],
+  });
+  t.after(async () => {
+    await Promise.all([
+      enabled.dispose(),
+      disabledByFlag.dispose(),
+      disabledByTools.dispose(),
+      disabledByArgs.dispose(),
+    ]);
+    await rm(home, { recursive: true, force: true });
+  });
+
+  assert.equal((await enabled.describe()).capabilities.imageResourceLinks, true);
+  assert.equal((await disabledByFlag.describe()).capabilities.imageResourceLinks, false);
+  assert.equal((await disabledByTools.describe()).capabilities.imageResourceLinks, false);
+  assert.equal((await disabledByArgs.describe()).capabilities.imageResourceLinks, false);
+});
+
+test('DSH caches nativeId -> cwd from listings and skips oversized non-dialogue records', async (t) => {
+  const home = await mkdtemp(join(tmpdir(), 'dsh-cache-'));
+  const log = join(home, 'requests.log');
+  const sdk = createHarness('dsh', {
+    cwd: home,
+    command: process.execPath,
+    commandArgs: [
+      fileURLToPath(new URL('../../harness-adapter/tests/fixtures/acp-agent.mjs', import.meta.url)),
+      'deepseek-harness-acp',
+    ],
+    env: { ...process.env, DSH_HOME: home, ACP_FIXTURE_REQUEST_LOG: log },
+  });
+  t.after(async () => {
+    await sdk.dispose();
+    await rm(home, { recursive: true, force: true });
+  });
+
+  const dir = join(home, 'sessions', '--projects-archive--', archivedId);
+  await mkdir(dir, { recursive: true });
+  await writeFile(
+    join(dir, 'session.v4.jsonl'),
+    jsonl(
+      header(4),
+      row('user/message', 1, {
+        role: 'user',
+        source: { kind: 'user' },
+        content: [text('Keep this question')],
+      }),
+      // > 64 KiB tool/result should be skipped early without JSON.parse or rejecting the session.
+      row('tool/result', 2, { output: 'z'.repeat(128 * 1024) }),
+      row('assistant/message', 3, {
+        message: { role: 'assistant', content: [text('Keep this answer')] },
+      }),
+    ),
+  );
+
+  // Listing page-2 populates the bounded nativeId -> cwd cache.
+  const page = await sdk.searchHistory({ allProjects: true, cursor: 'page-2' });
+  assert.equal(page.items[0]?.nativeSessionId, archivedId);
+  const listCallsBefore = (await readFile(log, 'utf8'))
+    .split('\n')
+    .filter((m) => m === 'session/list').length;
+
+  const ref = await sdk.readReference(archivedId);
+  assert.equal(ref.content, '用户：\nKeep this question\n\n助手：\nKeep this answer');
+  const listCallsAfter = (await readFile(log, 'utf8'))
+    .split('\n')
+    .filter((m) => m === 'session/list').length;
+  assert.equal(listCallsAfter, listCallsBefore);
+});

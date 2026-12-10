@@ -432,6 +432,8 @@ export interface HarnessInfo {
     modelSelection?: boolean;
     resourceLinks?: boolean;
     imageInput?: boolean;
+    /** Driver can inspect image attachments delivered as resource_link URIs (e.g. via read_image). */
+    imageResourceLinks?: boolean;
   };
 }
 export interface RunReceipt {

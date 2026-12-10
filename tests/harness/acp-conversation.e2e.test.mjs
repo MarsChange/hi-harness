@@ -711,6 +711,42 @@ test('DSH switches model and reasoning effort in-session, discovers paginated hi
   }
 });
 
+test('DSH rejects image attachments when read_image is disabled and inline imageInput is unavailable', async (t) => {
+  const root = await mkdtemp(join(tmpdir(), 'hh-dsh-no-read-image-'));
+  const profileId = 'host-dsh-restricted';
+  const client = await startClient(t, root, [
+    {
+      profileId,
+      kind: 'dsh',
+      cwd: root,
+      command: process.execPath,
+      commandArgs: [peer, 'deepseek-harness-acp', '--disallowedTools', 'read_image'],
+    },
+  ]);
+
+  const { conversationId } = await client.main(profileId);
+  const workspace = await client.workspace();
+  const attachmentDir = join(workspace, '.hh-attachments', 'img-restricted');
+  await mkdir(attachmentDir, { recursive: true });
+  const pngFile = join(attachmentDir, 'shot.png');
+  await writeFile(pngFile, Buffer.from('89504e470d0a1a0a', 'hex'));
+
+  await client.send(
+    conversationId,
+    'Inspect restricted screenshot\n\n' +
+      attachmentMarkdown({ path: pngFile, name: 'shot.png', kind: 'image' }),
+    'turn-restricted-image',
+  );
+  await t.waitFor(
+    async () => {
+      const snap = await client.get(conversationId);
+      assert.equal(snap.status, 'failed');
+      assert.equal(snap.failureReason, 'image_input_unsupported');
+    },
+    { timeout: 12000, interval: 60 },
+  );
+});
+
 test('ACP forwards image blocks when peer advertises image support and fails cleanly when storage is unreadable', async (t) => {
   const root = await mkdtemp(join(tmpdir(), 'hh-acp-image-'));
   const prevImage = process.env.ACP_FIXTURE_IMAGE;
