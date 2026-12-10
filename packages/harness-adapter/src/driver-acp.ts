@@ -14,6 +14,7 @@ import {
   type LoadSessionRequest,
   type LoadSessionResponse,
   type SessionConfigOption,
+  type SessionInfo,
 } from '@agentclientprotocol/sdk';
 import type {
   CapabilityContext,
@@ -31,6 +32,8 @@ import { serveAcpTools } from './driver-acp-tools.js';
 import { AcpTurn } from './driver-acp-turn.js';
 import { modelSelectionSchema } from './models.js';
 
+export type { SessionInfo as AcpSessionInfo } from '@agentclientprotocol/sdk';
+
 export interface AcpDriverOptions {
   cwd: string;
   command?: string;
@@ -40,6 +43,8 @@ export interface AcpDriverOptions {
   /** Maximum wait for setup, teardown or confirmation of cancellation. */
   timeoutMs?: number;
 }
+
+type HistoryQuery = Parameters<NonNullable<DriverPort['listHistorySessions']>>[0];
 
 interface AcpProcess {
   connection: ClientConnection;
@@ -137,7 +142,7 @@ export class AcpDriver implements DriverPort {
 
   constructor(
     readonly name: string,
-    private readonly options: AcpDriverOptions,
+    protected readonly options: AcpDriverOptions,
     private readonly agentName: string,
     private readonly launchArgs: readonly string[] = ['acp'],
   ) {
@@ -306,7 +311,15 @@ export class AcpDriver implements DriverPort {
     };
   }
 
-  async listHistorySessions(input?: { query?: string; limit?: number; cursor?: string }) {
+  protected historySummaries(sessions: SessionInfo[]): SessionInfo[] | Promise<SessionInfo[]> {
+    return sessions;
+  }
+
+  listHistorySessions(input?: HistoryQuery) {
+    return this.historyPage(input);
+  }
+
+  protected async historyPage(input?: HistoryQuery, nativeId?: string) {
     const native = this.connect();
     const { agentCapabilities } = await native.ready;
     if (!agentCapabilities?.sessionCapabilities?.list)
@@ -314,13 +327,18 @@ export class AcpDriver implements DriverPort {
     const result = await native.connection.agent.request(
       'session/list',
       {
-        cwd: this.options.cwd,
+        ...(input?.allProjects ? {} : { cwd: this.options.cwd }),
         ...(input?.cursor ? { cursor: input.cursor } : {}),
       },
       this.deadline(),
     );
     const query = input?.query?.trim().toLowerCase();
-    let items = result.sessions.map((item) => {
+    const selected =
+      nativeId === undefined
+        ? result.sessions
+        : result.sessions.filter((session) => session.sessionId === nativeId);
+    const sessions = await this.historySummaries(selected);
+    let items = sessions.map((item) => {
       const updatedAt = item.updatedAt ? Date.parse(item.updatedAt) : Number.NaN;
       return {
         nativeSessionId: item.sessionId,

@@ -1,4 +1,4 @@
-import type { HistoryMetadata, WorkspacePort } from './workspace.js';
+import type { HistoryMetadata, HistoryReferenceContent, WorkspacePort } from './workspace.js';
 export type {
   HistoryMetadata,
   HistoryReference,
@@ -302,7 +302,12 @@ export interface DriverPort {
   workspace?(): WorkspacePort;
   describeCapabilities(context?: CapabilityContext): Promise<DriverCapabilities>;
   isHistoryWriteLocked?(nativeId: string): Promise<boolean | undefined>;
-  listHistorySessions?(input?: { query?: string; limit?: number; cursor?: string }): Promise<{
+  listHistorySessions?(input?: {
+    query?: string;
+    limit?: number;
+    cursor?: string;
+    allProjects?: boolean;
+  }): Promise<{
     items: readonly {
       nativeSessionId: string;
       nativeSessionVersion: string;
@@ -313,6 +318,8 @@ export interface DriverPort {
     }[];
     nextCursor?: string;
   }>;
+  /** Read the visible text of a listed thread without acquiring a native session writer. */
+  readHistoryReference?(nativeId: string): Promise<Omit<HistoryReferenceContent, 'content'>>;
   readHistorySession?(
     nativeId: string,
     cursor?: string,

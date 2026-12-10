@@ -469,6 +469,19 @@ export class Harness {
   }
 
   async readReference(nativeId: string): Promise<HistoryReferenceContent> {
+    this.active();
+    const reference = this.driver.readHistoryReference
+      ? await this.driver.readHistoryReference(nativeId)
+      : await this.readConversationReference(nativeId);
+    return {
+      ...reference,
+      content: reference.messages
+        .map((message) => (message.role === 'user' ? '用户：\n' : '助手：\n') + message.text)
+        .join('\n\n'),
+    };
+  }
+
+  private async readConversationReference(nativeId: string) {
     const page = await this.readConversation(nativeId);
     const messages = [...page.messages];
     let cursor = page.nextCursor;
@@ -487,9 +500,6 @@ export class Harness {
       ...optional('metadata', page.session.metadata),
       ...(page.session.metadata?.projectId ? { projectId: page.session.metadata.projectId } : {}),
       messages,
-      content: messages
-        .map((message) => (message.role === 'user' ? '用户：\n' : '助手：\n') + message.text)
-        .join('\n\n'),
     };
   }
 
@@ -503,7 +513,12 @@ export class Harness {
   unmount(id: string): void {
     return this.observer.sync('api.unmount', {}, () => this.unmountInternal(id));
   }
-  async searchHistory(input?: { query?: string; limit?: number; cursor?: string }) {
+  async searchHistory(input?: {
+    query?: string;
+    limit?: number;
+    cursor?: string;
+    allProjects?: boolean;
+  }) {
     if (input?.limit !== undefined && (!Number.isSafeInteger(input.limit) || input.limit < 1))
       throw new Error('Invalid history limit');
     await this.requireAction('searchHistory');

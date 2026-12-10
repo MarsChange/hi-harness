@@ -42,12 +42,13 @@ export function createSessionReferenceService(options: {
     },
     async sources(context) {
       return (await options.providers(context)).map(
-        ({ id, label, urlOrigins, iconUrl, projects, searchable }) => ({
+        ({ id, label, urlOrigins, iconUrl, projects, searchable, profileId }) => ({
           id,
           label,
           ...(urlOrigins ? { urlOrigins } : {}),
           ...(iconUrl ? { iconUrl } : {}),
           ...(searchable ? { searchable } : {}),
+          ...(profileId ? { profileId } : {}),
           ...(projects ? { hasProjects: true } : {}),
         }),
       );

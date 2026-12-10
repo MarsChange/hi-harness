@@ -6,6 +6,8 @@ export interface SessionReferenceSource {
   label: string;
   urlOrigins?: string[];
   iconUrl?: string;
+  /** When set, offer this source in chats using this Runtime profile. */
+  profileId?: string;
   hasProjects?: boolean;
   searchable?: boolean;
 }

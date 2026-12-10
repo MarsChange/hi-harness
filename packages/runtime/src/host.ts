@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { createLogger } from '@hh/observability';
+import { dshReferences } from './dsh-references.js';
 import { listReferencePage, listReferenceProjects } from './reference-projects.js';
 import {
   EventDispatchSchema,
@@ -961,7 +962,17 @@ export function createRuntimeHost(
       assertDataScope(context.scope);
       if (closed) throw new Error('runtime_host_closed');
       return [...profiles.values()].flatMap((profile) => {
-        if (!profile.referenceSource || !permitted(context, profile)) return [];
+        if (!permitted(context, profile)) return [];
+        if (profile.kind === 'dsh' && exposesHistory(profile)) {
+          return [
+            dshReferences(profile.profileId, async () => {
+              const current = historyProfile(context, profile.profileId);
+              const { harness } = await historyConnection(context, current);
+              return harness;
+            }),
+          ];
+        }
+        if (!profile.referenceSource) return [];
         const { open, ...source } = profile.referenceSource;
         const resource = async (): Promise<Harness> => {
           authorized(context, profile.profileId);

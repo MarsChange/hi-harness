@@ -1090,6 +1090,7 @@ export function ChatView({
   const composerInput = useRef<ReferenceComposerHandle>(null);
   const sessionRefs = useSessionReferences(
     draftKey,
+    chat?.profileId,
     draft,
     setDraft,
     references,
