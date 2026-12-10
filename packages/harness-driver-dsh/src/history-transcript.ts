@@ -9,6 +9,25 @@ const maxTranscriptBytes = 16 * 1024 * 1024;
 const maxRecordBytes = 64 * 1024 * 1024;
 type Message = { id: string; role: 'user' | 'assistant'; text: string };
 
+const zstdMagic = Buffer.from([0x28, 0xb5, 0x2f, 0xfd]);
+
+// Node 22 stops at the first Zstandard frame if a single write spans a frame boundary.
+// DSH appends standard frames. An extra split inside compressed data is harmless.
+async function* splitZstdWrites(source: AsyncIterable<Buffer>) {
+  for await (const chunk of source) {
+    let start = 0;
+    for (let i = chunk.indexOf(0x28, 1); i !== -1; i = chunk.indexOf(0x28, i + 1)) {
+      // Also split before a header whose remaining bytes arrive in the next read.
+      const prefix = chunk.subarray(i, i + zstdMagic.length);
+      if (prefix.equals(zstdMagic.subarray(0, prefix.length))) {
+        yield chunk.subarray(start, i);
+        start = i;
+      }
+    }
+    yield chunk.subarray(start);
+  }
+}
+
 // DSH's JSONL store escapes UTF-16 code units and truncates only the project component.
 function segment(value: string) {
   if (value === '.' || value === '..') return '~002E'.repeat(value.length);
@@ -116,8 +135,11 @@ async function readArchive(home: string, id: string, cwd: string): Promise<Messa
       }
       if (length || !header) throw new Error('Incomplete DSH session log');
     };
-    if (path.endsWith('.zstd')) await pipeline(source, createZstdDecompress(), collect);
-    else await pipeline(source, collect);
+    if (path.endsWith('.zstd')) {
+      const decoder = createZstdDecompress();
+      await pipeline(source, splitZstdWrites, decoder, collect);
+      if (decoder.bytesWritten !== stat.size) throw new Error('Incomplete DSH session log');
+    } else await pipeline(source, collect);
     return messages;
   } finally {
     await file.close();
