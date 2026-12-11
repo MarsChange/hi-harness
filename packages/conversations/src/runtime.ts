@@ -227,6 +227,18 @@ export function createRuntimeConversationService(options: RuntimeConversationOpt
       if (steeringBaseline && current)
         steeringBaselines.set(pack, { entry: current, baseline: steeringBaseline });
       if (input.conversation.purpose === 'history') {
+        const profileId =
+          input.conversation.runtimeProfileId ?? options.runtimeProfileId ?? 'default';
+        const selectedProfile = options.runtimes
+          .list(context)
+          .find((p) => p.profileId === profileId);
+        const userPermission =
+          selectedProfile && ['codex', 'pi', 'claude-code'].includes(selectedProfile.kind)
+            ? input.conversation.runtimePermission
+            : undefined;
+        const runtimePermission =
+          userPermission ??
+          (selectedProfile?.kind === 'codex' ? undefined : selectedProfile?.defaultPermission);
         pack.instruction = pack.nativeInstruction ?? input.trigger.text;
         pack.continuation = pack.instruction;
         pack.runtime = {
@@ -240,9 +252,7 @@ export function createRuntimeConversationService(options: RuntimeConversationOpt
                   : input.conversation.runtimeModel,
               }
             : {}),
-          ...(input.conversation.runtimePermission
-            ? { permission: input.conversation.runtimePermission }
-            : {}),
+          ...(runtimePermission ? { permission: runtimePermission } : {}),
         };
         return pack;
       }
@@ -565,6 +575,17 @@ export function createRuntimeConversationService(options: RuntimeConversationOpt
           : {}),
         ...(pack.runtime?.model ? { model: pack.runtime.model } : {}),
       });
+      let closedCurrent = false;
+      if (
+        current &&
+        !current.unconfirmedRunId &&
+        binding?.nativeSessionId &&
+        current.session.nativeSessionId === binding.nativeSessionId
+      ) {
+        await current.adapter.closeSession(current.session);
+        live.delete(key);
+        closedCurrent = true;
+      }
       const session = await adapter.createSession({
         sessionBindingId: freshRunId ?? id,
         ...(conversation.sidechatOrigin ? { sidechatOrigin: conversation.sidechatOrigin } : {}),
@@ -637,7 +658,8 @@ export function createRuntimeConversationService(options: RuntimeConversationOpt
         configurationWithoutModel: runtimeSessionConfigurationKey(pack.runtime, false),
         configurationWithoutSystemPrompt: runtimeSessionConfigurationKey(pack.runtime, true, false),
       });
-      if (current && !current.unconfirmedRunId) await current.adapter.closeSession(current.session);
+      if (current && !current.unconfirmedRunId && !closedCurrent)
+        await current.adapter.closeSession(current.session);
       return view;
     })();
     openings.set(key, pending);
@@ -2085,6 +2107,8 @@ export function createRuntimeConversationService(options: RuntimeConversationOpt
     });
     return { ...message, text: rendered.text, displayText: input.displayText ?? input.text, quote };
   }
+  const sidechatSources = (context: RequestContext) =>
+    options.runtimes.sidechatSources?.(context) ?? options.runtimes.historySources(context);
   const chat: ChatService = traceServiceObject<ChatService>('conversation.chat', {
     async sidechats(context, page) {
       const sources = await chat.historySources(context);
@@ -2150,7 +2174,7 @@ export function createRuntimeConversationService(options: RuntimeConversationOpt
       await conversations.manageSidechats(context, command);
     },
     async historySources(context) {
-      return options.runtimes.historySources(context);
+      return sidechatSources(context);
     },
     async sidechatPermission(context, profileId) {
       profile(context, profileId);
@@ -2160,9 +2184,7 @@ export function createRuntimeConversationService(options: RuntimeConversationOpt
       );
     },
     async createHistoryDraft(context, profileId, clientConversationId) {
-      const source = options.runtimes
-        .historySources(context)
-        .find((item) => item.profileId === profileId);
+      const source = sidechatSources(context).find((item) => item.profileId === profileId);
       if (!source)
         throw new ApplicationError('invalid_request', 'Runtime does not support native sidechats');
       const draft = await conversations.create(context, {
