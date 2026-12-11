@@ -51,14 +51,22 @@ export async function verifyOpenCodeModelPicker(waitFor, changeLanguage) {
     Array.from(document.querySelectorAll('.model-picker-choice')).find((el) =>
       el.textContent.includes(name),
     );
+  const levels = () => [...document.querySelectorAll('.model-picker-levels button:not(:disabled)')];
   (await waitFor(() => picker()?.textContent.includes(mimo.name) && picker())).click();
   const reasoner = await waitFor(() => choice(reasoning.name));
-  if (!choice(mimo.name) || choice(mimo.name).parentElement.querySelector('.model-picker-adjust'))
+  if (choice(mimo.name)?.getAttribute('aria-pressed') !== 'true' || levels().length)
     throw Error('MiMo displayed an unsupported effort');
   reasoner.click();
-  await waitFor(() => selection?.id === reasoning.id);
+  (await waitFor(() => levels().find((level) => level.textContent.trim() === '高'))).click();
+  await waitFor(() => selection?.id === reasoning.id && selection.reasoningEffort === 'high');
   await changeLanguage('en');
   picker().click();
+  await waitFor(() =>
+    levels().some(
+      (level) =>
+        level.textContent.trim() === 'High' && level.getAttribute('aria-pressed') === 'true',
+    ),
+  );
   (await waitFor(() => choice(mimo.name))).click();
   await waitFor(() => selection?.id === mimo.id && picker().textContent.includes(mimo.name));
   if (Object.hasOwn(selection, 'reasoningEffort')) throw Error('Picker sent an unsupported effort');
