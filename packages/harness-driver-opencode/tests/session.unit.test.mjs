@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { Harness } from '@hh/harness-adapter';
-import { OpenCodeDriver } from '@hh/harness-driver-opencode';
+import { Harness } from '@hi-harness/harness-adapter';
+import { OpenCodeDriver } from '@hi-harness/harness-driver-opencode';
 
 const snapshot = { fingerprint: 'original', systemPrompt: '', cwd: '/work', tools: [] };
 const options = { baseUrl: 'http://opencode.invalid', directory: '/default' };

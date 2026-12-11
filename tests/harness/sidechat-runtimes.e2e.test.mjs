@@ -214,10 +214,11 @@ test('Runtime Service supports creating and continuing multi-turn sidechats on A
     );
   }
 
-  // 1. Antigravity sidechat: default model, auto permission, temporary title fallback, model update, multi-turn.
+  // Antigravity starts in approval mode and keeps an explicit permission across model changes and restart.
   const agyDraft = await client.createHistoryDraft('antigravity', 'agy-sidechat-1');
   assert.equal(agyDraft.purpose, 'history');
   assert.equal(agyDraft.kind, 'antigravity');
+  assert.equal(agyDraft.permission, 'ask');
   const agySelected = await client.selectRuntime(agyDraft.conversationId, {
     profileId: 'antigravity',
   });
@@ -233,7 +234,7 @@ test('Runtime Service supports creating and continuing multi-turn sidechats on A
       const reply = snap.messages.find((m) => m.role === 'assistant');
       assert.ok(reply, snap.status);
       assert.match(reply.text, /model=gemini-4-neon-high/);
-      assert.match(reply.text, /mode=auto/);
+      assert.match(reply.text, /mode=default/);
       assert.equal(snap.title, agyPrompt1.slice(0, 40));
       assert.ok(snap.nativeSessionId);
       agyNativeId = snap.nativeSessionId;
@@ -244,6 +245,7 @@ test('Runtime Service supports creating and continuing multi-turn sidechats on A
   await client.selectRuntime(agyDraft.conversationId, {
     profileId: 'antigravity',
     model: { id: 'claude-opus-5-5-high' },
+    permission: 'full',
   });
   await client.send(agyDraft.conversationId, 'Antigravity second turn', 'agy-t2');
   await t.waitFor(
@@ -252,6 +254,7 @@ test('Runtime Service supports creating and continuing multi-turn sidechats on A
       const replies = snap.messages.filter((m) => m.role === 'assistant');
       assert.equal(replies.length, 2);
       assert.match(replies[1].text, /model=claude-opus-5-5-high/);
+      assert.match(replies[1].text, /mode=auto/);
       assert.equal(snap.nativeSessionId, agyNativeId);
       assert.equal(snap.title, agyPrompt1.slice(0, 40));
     },
@@ -366,6 +369,7 @@ test('Runtime Service supports creating and continuing multi-turn sidechats on A
       const replies = snap.messages.filter((m) => m.role === 'assistant');
       assert.equal(replies.length, 3);
       assert.match(replies[2].text, /model=claude-opus-5-5-high/);
+      assert.match(replies[2].text, /mode=auto/);
       assert.equal(snap.nativeSessionId, agyNativeId);
     },
     { timeout: 12_000, interval: 60 },

@@ -1,17 +1,17 @@
-import type { ModelUsageService } from '@hh/model-usage';
+import type { ModelUsageService } from '@hi-harness/model-usage';
 import {
   readOptionalTextFile,
   removePrivateFile,
   updatePrivateTextFile,
   writePrivateTextFile,
-} from '@hh/fs';
-import { ApplicationError, type RequestContext } from '@hh/contracts';
-import { createLogger } from '@hh/observability';
-import { createPromptService } from '@hh/prompts';
+} from '@hi-harness/fs';
+import { ApplicationError, type RequestContext } from '@hi-harness/contracts';
+import { createLogger } from '@hi-harness/observability';
+import { createPromptService } from '@hi-harness/prompts';
 import { randomUUID } from 'node:crypto';
 import { dirname, join, relative, resolve as resolvePath, sep } from 'node:path';
 import { z } from 'zod';
-import type { StorageService, StorageTransaction, StoredRecord } from '@hh/storage';
+import type { StorageService, StorageTransaction, StoredRecord } from '@hi-harness/storage';
 import {
   manualSchema,
   adjudicationResultSchema,
@@ -1039,6 +1039,9 @@ export function createMemoryService(
           { rule: EvaluatedPreference; requestedTarget: string | null }
         >();
         const proposalKeys = new Set<string>();
+        // Candidates whose quotes cannot be found in their sources; the rest of the batch still counts.
+        const ungrounded = new Set<string>();
+        let grounded = 0;
         const removedTarget = (path: string) => {
           const doc = operations?.docs.get(path);
           return doc && forgottenIds.has(doc.memoryId);
@@ -1057,7 +1060,8 @@ export function createMemoryService(
             operations?.byKey.delete(key);
             continue;
           }
-          if (proposalKeys.has(key) || all.has(key)) throw new Error('memory_duplicate_key');
+          if (proposalKeys.has(key) || ungrounded.has(key) || all.has(key))
+            throw new Error('memory_duplicate_key');
           if (memory.type === 'experience') {
             if (memory.certainty === 'inferred')
               throw new Error('memory_experience_must_not_be_inferred');
@@ -1081,14 +1085,27 @@ export function createMemoryService(
             Date.parse(memory.validFrom) > Date.parse(memory.validTo)
           )
             throw new Error('memory_invalid_time_interval');
-          const evidence = memory.evidence.flatMap((ref) => {
-            for (const source of evidenceSources) {
-              if (source.sourceId !== ref.sourceId) continue;
+          const evidence: { sourceId: string; quote: string }[] = [];
+          const cited = memory.evidence.every((ref) =>
+            evidenceSources.some((source) => {
+              if (source.sourceId !== ref.sourceId) return false;
               const quotes = groundQuote(ref.quote, source.text);
-              if (quotes) return quotes.map((quote) => ({ sourceId: ref.sourceId, quote }));
-            }
-            throw new Error('memory_invalid_evidence');
-          });
+              for (const quote of quotes ?? []) evidence.push({ sourceId: ref.sourceId, quote });
+              return Boolean(quotes);
+            }),
+          );
+          if (!cited) {
+            ungrounded.add(key);
+            skipped++;
+            operations?.byKey.delete(key);
+            log.warn('memory_generation.candidate_evidence_ungrounded', {
+              batchId: batch.batchId,
+              candidateKey: key,
+              type: memory.type,
+            });
+            continue;
+          }
+          grounded++;
           const usesHistory = memory.evidence.some(
             (ref) => !batch.sources.some((s) => s.sourceId === ref.sourceId),
           );
@@ -1141,6 +1158,8 @@ export function createMemoryService(
             confidence: operations ? proposal.confidence! : initialConfidence(proposal),
           });
         }
+        // A batch with no citable candidate is a broken answer; retry it as a whole.
+        if (ungrounded.size && !grounded) throw new Error('memory_invalid_evidence');
 
         const accepted: (MemoryCandidate & { key: string; importance?: MemoryImportance })[] = [];
         const assessments: {
@@ -1573,7 +1592,10 @@ export function createMemoryService(
         const conflicts = [
           ...result.conflicts.filter((conflict) =>
             conflict.memoryIds.every(
-              (id) => !automatic.has(id) && (!proposalKeys.has(id) || acceptedKeys.has(id)),
+              (id) =>
+                !automatic.has(id) &&
+                !ungrounded.has(id) &&
+                (!proposalKeys.has(id) || acceptedKeys.has(id)),
             ),
           ),
           ...adjudicatedConflicts,
