@@ -12,8 +12,9 @@ import type {
   ConfiguredRuntimeHost,
 } from '@hi-harness/runtime';
 
+type DriverOptions<T> = T extends unknown ? Omit<T, 'bridge'> : never;
 type BuiltDriver<K extends string> = K extends keyof HarnessOptions
-  ? { kind: K; options: Omit<HarnessOptions[K], 'bridge'> }
+  ? { kind: K; options: DriverOptions<HarnessOptions[K]> }
   : never;
 
 /** Trusted distribution settings; raw vendor options never enter Runtime Host. */

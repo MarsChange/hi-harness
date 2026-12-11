@@ -101,11 +101,21 @@ export function runtimeModelChoices(
 export function currentModelChoice(
   choices: readonly RuntimeModel[],
   current?: RuntimeModelSelection,
+  kind?: string,
 ) {
   if (!current) return undefined;
   const key = modelKey(current);
+  const { reasoningEffort, ...baseSelection } = current;
   return (
     choices.find((m) => modelKey(m) === key) ??
+    (kind === 'opencode' && reasoningEffort === 'default'
+      ? choices.find(
+          (m) =>
+            !m.reasoningEffort &&
+            !m.reasoningEfforts?.length &&
+            modelKey(m) === modelKey(baseSelection),
+        )
+      : undefined) ??
     choices.find(
       ({ reasoningEffort, ...base }) =>
         !!reasoningEffort &&

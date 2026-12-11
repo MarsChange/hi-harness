@@ -58,6 +58,7 @@ export class Execution implements DriverExecution, RunHandle {
     private readonly userInputDeniedReason?: string,
     readonly diagnosticActivity?: string,
     readonly diagnosticConversation?: DiagnosticConversation,
+    readonly historyUserText?: string,
   ) {
     this.accepted = new Promise((resolve, reject) => {
       this.acknowledge = resolve;

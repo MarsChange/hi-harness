@@ -95,6 +95,7 @@ test('zero-profile Runtime separates installation privileges from account-scoped
     canManage: false,
   });
   assert.equal((await request(member.token, '/codex')).status, 403);
+  assert.equal((await request(member.token, '/opencode/setup')).status, 403);
   for (const kind of ['dsh']) {
     const before = probes.length;
     assert.deepEqual(await request(member.token, '/' + kind + '/status'), {
@@ -114,6 +115,41 @@ test('zero-profile Runtime separates installation privileges from account-scoped
   assert.equal((await request(admin.token, '/pi/install', {})).status, 200);
   assert.equal((await request(admin.token, '/dsh/install', {})).status, 200);
   assert.deepEqual(calls, ['pi', 'dsh']);
+});
+
+test('An unsupported OpenCode major is detected separately from a usable local connection', async (t) => {
+  const member = localAccount('member');
+  const unsupportedOpenCode = { version: '3.0.0', managedVersion: '1.19.5' };
+  const temp = await mkdtemp(join(tmpdir(), 'hh-opencode-connect-'));
+  t.after(() => rm(temp, { recursive: true, force: true }));
+  const installations = {
+    discover: async (kind) =>
+      kind === 'opencode'
+        ? { command: '/fixture/opencode', args: [], version: '3.0.0', unsupportedOpenCode }
+        : undefined,
+  };
+  const managed = createManagedHarnesses(temp, temp, installations);
+  t.after(() => managed.close());
+  const { request } = await start(t, [member], {
+    harnessInstallations: installations,
+    connectManagedHarness: managed.connect,
+  });
+  const status = await request(member.token, '/opencode/status');
+  assert.deepEqual(status, {
+    status: 200,
+    body: { opencode: false, unsupportedOpenCode, canManage: false },
+  });
+  assert.deepEqual((await request(member.token)).body.unsupportedOpenCode, unsupportedOpenCode);
+  assert.equal((await request(member.token, '/opencode/install', {})).status, 403);
+  assert.equal((await request(member.token, '/opencode/connect', {})).status, 503);
+  await assert.rejects(
+    managed.connect(
+      {},
+      { tenantId: 'test-tenant', accountId: 'member', agentId: 'default' },
+      'opencode',
+    ),
+    /opencode_version_unsupported/,
+  );
 });
 
 test('a sole provisioned account has no implicit installation privilege', async (t) => {

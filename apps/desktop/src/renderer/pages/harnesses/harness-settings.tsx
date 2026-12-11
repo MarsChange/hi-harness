@@ -14,6 +14,7 @@ import {
   windowsCodexBridge,
 } from '../../host/desktop-bridge.js';
 import { CodexAccount } from './codex-account.js';
+import { OpenCodeLogin } from './opencode-login.js';
 import { DshSetupCard } from './dsh-setup-card.js';
 import { CliCode } from '../../ui/cli-code.js';
 import { ModelSettingsPanel } from '../models/model-settings.js';
@@ -592,7 +593,7 @@ export function HarnessSettingsPanel({
     setSelectedKind('codex');
   }
 
-  async function recheckCli(kind: 'dsh' | 'antigravity' | 'claude-code') {
+  async function recheckCli(kind: 'opencode' | 'dsh' | 'antigravity' | 'claude-code') {
     const local = cache.local;
     const profile: SettingsRead<ChatProfile[]> = { value: cache.profiles[kind]?.value };
     cache.profiles[kind] = profile;
@@ -610,6 +611,10 @@ export function HarnessSettingsPanel({
       if (!current()) return;
       const next = { ...local.value, ...status };
       if (!(kind in status)) delete next[kind];
+      if (kind === 'opencode') {
+        if (!status.openCodeAcpVersion) delete next.openCodeAcpVersion;
+        if (!status.unsupportedOpenCode) delete next.unsupportedOpenCode;
+      }
       local.value = next;
       setLocalHarnesses(next);
       setLocalError(false);
@@ -739,6 +744,14 @@ export function HarnessSettingsPanel({
           const local = isInstallableHarnessKind(kind);
           const isAntigravity = kind === 'antigravity';
           const installed = local ? localHarnesses?.[kind] : undefined;
+          const acpVersion = kind === 'opencode' ? localHarnesses?.openCodeAcpVersion : undefined;
+          const offerAcpConnection =
+            acpVersion &&
+            !readyProfiles.some((profile) => profile.capabilities?.version === acpVersion);
+          const incompatible =
+            kind === 'opencode' && installed === false && !ready
+              ? localHarnesses?.unsupportedOpenCode
+              : undefined;
           const activity = local ? feedback[kind] : undefined;
           const progress = setup.active[kind];
           const status =
@@ -771,23 +784,32 @@ export function HarnessSettingsPanel({
             local &&
             !isClaudeCode &&
             (!isDsh || result !== undefined) &&
-            !ready &&
+            (!ready || offerAcpConnection) &&
             !recovering &&
             (localHarnesses?.canManage || installed) &&
-            (installed === false ||
-              ((kind === 'openclaw' || kind === 'opencode') && !!result && !ready));
-          const installLabel = t(
-            installed === false
-              ? 'settings.harnessSettings.installCli'
-              : 'settings.harnessSettings.connect',
-          );
+            (installed === false || ((kind === 'openclaw' || kind === 'opencode') && !!result));
+          const installLabel = offerAcpConnection
+            ? t('settings.harnessSettings.connectOpenCodeVersion', { version: acpVersion })
+            : incompatible
+              ? t('settings.harnessSettings.installVersion', {
+                  version: incompatible.managedVersion,
+                })
+              : t(
+                  installed === false
+                    ? 'settings.harnessSettings.installCli'
+                    : 'settings.harnessSettings.connect',
+                );
           const setupUnavailable = reconnecting || !localHarnesses || !(kind in localHarnesses);
           const installCodex =
             kind === 'codex' && codex?.canRepair && codex.currentVersion === null;
           const connectAction = showConnect && (
             <button
               className="channel-connect"
-              aria-label={`${isDsh ? installLabel : t('settings.harnessSettings.connect')} ${harnessLabels[kind]}`}
+              aria-label={
+                offerAcpConnection
+                  ? installLabel
+                  : `${isDsh || incompatible ? installLabel : t('settings.harnessSettings.connect')} ${harnessLabels[kind]}`
+              }
               disabled={!!progress || setupUnavailable}
               onClick={() => {
                 setSelectedKind(kind);
@@ -804,6 +826,8 @@ export function HarnessSettingsPanel({
           const switching = selection.pendingProfile?.kind === kind;
           function describeRuntime() {
             if (kind === 'codex') return codexDescription;
+            if (incompatible)
+              return t('settings.harnessSettings.opencodeVersionUnsupported', incompatible);
             if (kind !== 'dsh') return t(descriptions[kind]);
             const runtime = harnessLabels[kind];
             if (reconnecting) return t('desktop.chat.reconnecting');
@@ -977,7 +1001,11 @@ export function HarnessSettingsPanel({
                         <ul>
                           {configured.map((profile) => (
                             <li key={profile.profileId}>
-                              {profile.profileId} ·{' '}
+                              {profile.profileId}
+                              {kind === 'opencode' &&
+                                profile.capabilities?.version &&
+                                ' · ' + profile.capabilities.version}{' '}
+                              ·{' '}
                               {selectable && profile.availability === 'ready' ? (
                                 profile.profileId === selection.currentProfileId ? (
                                   currentLabel
@@ -1300,6 +1328,7 @@ export function HarnessSettingsPanel({
                         !isClaudeCode &&
                         !activity &&
                         !progress &&
+                        !incompatible &&
                         !cliAvailabilityInHeader && (
                           <p>
                             {localHarnesses === undefined
@@ -1351,7 +1380,11 @@ export function HarnessSettingsPanel({
                           }}
                         />
                       )}
-                      {isDsh && !progress && (
+                      {kind === 'opencode' &&
+                        acpVersion &&
+                        localHarnesses?.canManage &&
+                        !progress && <OpenCodeLogin revision={revision} />}
+                      {(isDsh || kind === 'opencode') && !progress && (
                         <Button
                           variant="secondary"
                           isDisabled={reconnecting || switching || result === undefined}

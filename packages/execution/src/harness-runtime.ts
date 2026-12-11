@@ -1,3 +1,4 @@
+import { extractAttachmentLinks } from '@hi-harness/contracts/chat-attachment';
 import { redactDiagnostics } from '@hi-harness/diagnostics';
 import { ApplicationError, RuntimeRecoveringError } from '@hi-harness/contracts';
 import { rememberCodexModelFork } from './model-fork.js';
@@ -439,9 +440,18 @@ export async function createHarnessRuntime(
                 ? 'proactive'
                 : 'other';
         const goal = input.context.goalContextSnapshot;
+        const range = input.context.historyUserRange;
+        const historyText =
+          range && input.context.instruction.slice(range.start, range.start + range.length);
         handle = sdk.startRun(input.runtimeSessionId, input.context.instruction, {
           ...(denial ? { userInputDeniedReason: denial } : {}),
           diagnosticActivity,
+          ...(historyText !== undefined && {
+            historyUserText:
+              preparedInput.kind === 'blocks'
+                ? extractAttachmentLinks(historyText).text
+                : historyText,
+          }),
           ...(origin
             ? {
                 diagnosticConversation: {

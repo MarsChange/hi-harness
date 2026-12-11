@@ -137,6 +137,7 @@ import {
   dataScopeKey,
   hostTimezone,
   type BackgroundAdmission,
+  type HarnessInstallationStatus,
   type DataScope,
   type PromptMemoryRecall,
   type RequestContext,
@@ -2622,20 +2623,28 @@ async function startWithProvider(
           const kinds = requestedKind
             ? harnessKinds.filter((kind) => kind === requestedKind)
             : harnessKinds;
-          const rows = await Promise.all(
+          const status: HarnessInstallationStatus = {};
+          await Promise.all(
             kinds.map(async (kind) => {
               const entry = await installs.discover(kind, true);
-              if (requestedKind && (kind === 'dsh' || kind === 'claude-code'))
+              if (
+                requestedKind &&
+                (kind === 'dsh' || kind === 'claude-code' || kind === 'opencode')
+              )
                 await nativeRuntime?.runtimes.invalidateManagedEntry(
                   kind,
                   await acpEntryIdentity(entry),
                 );
-              else if (requestedKind && !entry)
+              else if (requestedKind && (!entry || entry.unsupportedOpenCode))
                 await nativeRuntime?.runtimes.invalidateManagedEntry(kind);
-              return [kind, Boolean(entry)] as const;
+              status[kind] = Boolean(entry && !entry.unsupportedOpenCode);
+              if (kind === 'opencode' && entry?.version?.startsWith('2.'))
+                status.openCodeAcpVersion = entry.version;
+              if (entry?.unsupportedOpenCode)
+                status.unsupportedOpenCode = entry.unsupportedOpenCode;
             }),
           );
-          return Object.fromEntries(rows);
+          return status;
         },
         async install(kind) {
           const before = kind === 'codex' ? await installs.discover(kind) : undefined;
@@ -2660,6 +2669,16 @@ async function startWithProvider(
             profileId: await dependencies.connectManagedHarness(localRuntimes, context.scope, kind),
           };
         },
+        ...(dependencies.openCodeSetup && {
+          openCodeSetup: async (context) => {
+            if (context.principalId !== context.scope.accountId)
+              throw new ApplicationError(
+                'forbidden',
+                'Only the account owner can inspect its native login',
+              );
+            return dependencies.openCodeSetup!(context.scope);
+          },
+        }),
         setupStatus: (kind, canManage) => dshSetup!.status(kind, canManage),
         startConfigure: () => dshSetup!.startDshConfigure(true),
         cancelConfigure: () => dshSetup!.cancelDshConfigure(true),

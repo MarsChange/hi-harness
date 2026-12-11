@@ -600,7 +600,7 @@ export function desktopAccounts(
                 '/v1/harness-installations/codex?view=selected',
               ].includes(target)) ||
             (request.method === 'GET' &&
-              /^\/v1\/harness-installations\/(?:(?:pi|codex|openclaw|opencode|antigravity|claude-code|dsh)\/status|dsh\/setup)$/.test(
+              /^\/v1\/harness-installations\/(?:(?:pi|codex|openclaw|opencode|antigravity|claude-code|dsh)\/status|(?:dsh|opencode)\/setup)$/.test(
                 target,
               )) ||
             (request.method === 'POST' &&
@@ -647,6 +647,7 @@ export function desktopAccounts(
             (pluginPackageRequest ||
               target === '/v1/harness-installations' ||
               target.startsWith('/v1/harness-installations/')) &&
+            target !== '/v1/harness-installations/opencode/setup' &&
             !target.endsWith('/connect')
           ) {
             await upstream(identity, '/v1/auth/session');

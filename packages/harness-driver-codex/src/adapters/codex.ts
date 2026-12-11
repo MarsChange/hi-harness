@@ -1554,7 +1554,7 @@ export class CodexDriver implements DriverPort {
     let pendingError: TurnError | undefined;
     let retrying = false;
     let text = '';
-    let previousUsage: TokenUsage | undefined;
+    let previousUsage: z.infer<typeof tokenUsageSchema> | undefined;
     let usage: TokenUsage | undefined;
     let settle: (value: RunResult) => void = () => {};
     const finished = new Promise<RunResult>((resolve) => {

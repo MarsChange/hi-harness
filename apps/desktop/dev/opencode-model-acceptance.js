@@ -1,0 +1,65 @@
+import { client } from '../src/renderer/host/chat-client.js';
+
+const profileId = 'fixture-opencode';
+const mimo = {
+  id: 'mimo-v2.6-flash-free',
+  name: 'MiMo-V2.6-Flash Free',
+  provider: 'opencode',
+  source: 'native',
+};
+const reasoning = {
+  id: 'reasoner',
+  name: 'Reasoner',
+  provider: 'opencode',
+  source: 'native',
+  reasoningEfforts: ['default', 'high'],
+  defaultReasoningEffort: 'default',
+};
+let selection;
+export function configureOpenCodeChat() {
+  let chat = {
+    conversationId: 'fixture-open',
+    kind: 'opencode',
+    profileId,
+    purpose: 'main',
+    model: { id: mimo.id, provider: mimo.provider, reasoningEffort: 'default' },
+    permission: 'ask',
+    messages: [],
+    events: [],
+    runs: [],
+    status: 'succeeded',
+    canSend: true,
+  };
+  Object.assign(client, {
+    profiles: async () => [{ profileId, kind: 'opencode', availability: 'ready' }],
+    models: async () => [mimo, reasoning],
+    watch: () => ({ close() {}, refresh() {} }),
+    get: async () => chat,
+    selectRuntime: async (id, input) => {
+      if (id !== chat.conversationId || input.profileId !== profileId)
+        throw Error('Incorrect conversation');
+      selection = input.model;
+      return (chat = { ...chat, model: selection });
+    },
+  });
+  return chat;
+}
+export async function verifyOpenCodeModelPicker(waitFor, changeLanguage) {
+  const picker = () =>
+    document.querySelector('.composer-model .model-picker-trigger:not(:disabled)');
+  const choice = (name) =>
+    Array.from(document.querySelectorAll('.model-picker-choice')).find((el) =>
+      el.textContent.includes(name),
+    );
+  (await waitFor(() => picker()?.textContent.includes(mimo.name) && picker())).click();
+  const reasoner = await waitFor(() => choice(reasoning.name));
+  if (!choice(mimo.name) || choice(mimo.name).parentElement.querySelector('.model-picker-adjust'))
+    throw Error('MiMo displayed an unsupported effort');
+  reasoner.click();
+  await waitFor(() => selection?.id === reasoning.id);
+  await changeLanguage('en');
+  picker().click();
+  (await waitFor(() => choice(mimo.name))).click();
+  await waitFor(() => selection?.id === mimo.id && picker().textContent.includes(mimo.name));
+  if (Object.hasOwn(selection, 'reasoningEffort')) throw Error('Picker sent an unsupported effort');
+}

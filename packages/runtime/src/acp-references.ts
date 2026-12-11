@@ -4,19 +4,32 @@ import { WorkspaceError, type Harness } from '@hi-harness/harness-adapter';
 
 const defaultMaxSearchPages = 5;
 
-/** ACP session/list has one native cursor across projects and exposes metadata only. */
 export function dshReferences(
   profileId: string,
   resource: () => Promise<Harness>,
   options?: { maxSearchPages?: number },
 ): SessionReferenceProvider {
+  return acpReferences(
+    {
+      id: 'dsh:' + profileId,
+      profileId,
+      label: 'DeepSeek Harness',
+      iconUrl: '/source-deepseek.svg',
+      searchable: true,
+    },
+    resource,
+    options,
+  );
+}
+
+export function acpReferences(
+  source: import('@hi-harness/contracts').SessionReferenceSource,
+  resource: () => Promise<Harness>,
+  options?: { maxSearchPages?: number },
+): SessionReferenceProvider {
   const maxPages = options?.maxSearchPages ?? defaultMaxSearchPages;
   return {
-    id: 'dsh:' + profileId,
-    profileId,
-    label: 'DeepSeek Harness',
-    iconUrl: '/source-deepseek.svg',
-    searchable: true,
+    ...source,
     async list(query, cursor, listOptions) {
       listOptions?.signal?.throwIfAborted();
       const harness = await resource();
@@ -53,7 +66,7 @@ export function dshReferences(
       return { items: [] };
     },
     async read({ id, url }) {
-      if (!id || url) throw new ApplicationError('invalid_request', 'Expected a DSH session ID');
+      if (!id || url) throw new ApplicationError('invalid_request', 'Expected a native session ID');
       try {
         const reference = await (await resource()).readReference(id);
         return {
@@ -64,7 +77,7 @@ export function dshReferences(
         };
       } catch (error) {
         if (error instanceof WorkspaceError && error.code === 'unavailable')
-          throw new ApplicationError('not_found', 'DSH transcript is unavailable');
+          throw new ApplicationError('not_found', 'Native transcript is unavailable');
         if (error instanceof WorkspaceError && error.code === 'rejected')
           throw new ApplicationError('invalid_request', error.message);
         if (error instanceof WorkspaceError && ['unknown', 'unsupported'].includes(error.code))

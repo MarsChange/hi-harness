@@ -11,6 +11,8 @@ export interface RuntimeProfile {
   /** Set to false when the native protocol has no hi harness tool bridge. */
   hostTools?: boolean;
 
+  /** The profile uses the native ACP session protocol. */
+  acp?: boolean;
   modelProtocols?: readonly import('@hi-harness/contracts').RuntimeModelProtocol[];
   /** Derived product default; omitted preserves an explicit native profile policy. */
   defaultPermission?: import('@hi-harness/contracts').RuntimePermission;

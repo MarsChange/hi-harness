@@ -147,6 +147,7 @@ export function createRuntimeHost(
     kind: p.kind,
     modelProtocols: p.modelProtocols ?? [],
     ...(p.hostTools === false ? { hostTools: false } : {}),
+    ...(p.acp && { acp: true }),
     ...(p.defaultPermission ? { defaultPermission: p.defaultPermission } : {}),
   });
   const connectionKey = (context: RequestContext, id: string) =>

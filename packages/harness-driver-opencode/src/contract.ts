@@ -9,6 +9,7 @@ import type {
 import type { BridgeConnection, ExtensionBridge } from '@hi-harness/harness-adapter/driver';
 
 export interface OpenCodeOptions {
+  transport?: 'http';
   /** Registers hi harness-owned providers on a host-owned server; credentials use native auth storage. */
   customModels?: readonly CustomModel[];
   /** Host-owned OpenCode server; authentication remains host supplied. */
@@ -49,7 +50,19 @@ export interface OpenCodeBridgePluginInput {
 }
 export type OpenCodeBridgePlugin = () => Promise<OpenCodePluginHooks>;
 
-export type HarnessConfiguration = OpenCodeOptions;
+/** Account-scoped local OpenCode 2.x CLI, speaking ACP over stdio. */
+export interface OpenCodeAcpOptions {
+  transport: 'acp';
+  /** Remove native sessions created for independent inference when this driver is disposed. */
+  ephemeralSessions?: boolean;
+  directory: string;
+  command?: string;
+  commandArgs?: readonly string[];
+  env?: NodeJS.ProcessEnv;
+  timeoutMs?: number;
+  customModels?: readonly CustomModel[];
+}
+export type HarnessConfiguration = OpenCodeOptions | OpenCodeAcpOptions;
 export interface OpenCodePluginInput {
   extension: Extension;
   observation?: Observation | undefined;

@@ -20,7 +20,17 @@ export const installableHarnessKinds = [
   'dsh',
 ] as const;
 export type InstallableHarnessKind = (typeof installableHarnessKinds)[number];
-export type HarnessInstallationStatus = Partial<Record<InstallableHarnessKind, boolean>>;
+export interface OpenCodeSetupStatus {
+  hasCredentials: boolean;
+  /** Run on the Runtime host to sign in to the managed account and agent's native profile. */
+  command: string;
+}
+export type HarnessInstallationStatus = Partial<Record<InstallableHarnessKind, boolean>> & {
+  /** Version of a local OpenCode CLI with a verified ACP connection. */
+  openCodeAcpVersion?: string;
+  /** Only present when OpenCode was found but no CLI compatible with the local driver was found. */
+  unsupportedOpenCode?: { version: string; managedVersion: string };
+};
 export interface NativeCliSetupStatus {
   kind: 'dsh';
   installed: boolean;
@@ -169,9 +179,10 @@ export type RuntimeFailureReason =
 /** Observed model usage; cache/reasoning counts are subsets, not extra tokens. */
 export interface RuntimeTokenUsage {
   inputTokens: number;
-  cachedInputTokens: number;
+  cachedInputTokens?: number;
+  cacheWriteTokens?: number;
   outputTokens: number;
-  reasoningOutputTokens: number;
+  reasoningOutputTokens?: number;
   totalTokens: number;
 }
 

@@ -184,9 +184,10 @@ export type PromptInputBlock =
 /** Observed model usage; cache/reasoning counts are subsets, not extra tokens. */
 export interface TokenUsage {
   inputTokens: number;
-  cachedInputTokens: number;
+  cachedInputTokens?: number;
+  cacheWriteTokens?: number;
   outputTokens: number;
-  reasoningOutputTokens: number;
+  reasoningOutputTokens?: number;
   totalTokens: number;
 }
 export interface RunResult {
@@ -553,6 +554,8 @@ export interface RunHandle {
 }
 /** Native adapters report facts here; no product ledger, queue or Policy lives here. */
 export interface DriverExecution {
+  /** Visible user text within the prompt. Empty for a host-only turn. */
+  readonly historyUserText?: string | undefined;
   /** Optional host-provided activity category for local diagnostics. */
   readonly diagnosticActivity?: string | undefined;
   readonly diagnosticConversation?: DiagnosticConversation | undefined;
@@ -577,6 +580,8 @@ export interface DiagnosticConversation {
   goalTitle?: string;
 }
 export interface RunOptions {
+  /** Visible user text within a compiled input. A plain caller's input is already user text. */
+  historyUserText?: string;
   diagnosticActivity?: string;
   diagnosticConversation?: DiagnosticConversation;
   /** Reject native user-input requests before exposing or waiting on them. */

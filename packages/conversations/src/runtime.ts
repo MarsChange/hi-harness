@@ -144,6 +144,13 @@ const messageSource = (ref: string | undefined): Pick<ChatMessage, 'source'> => 
 
 /** One queue and one execution ledger. Desktop snapshots are projections of that queue. */
 export function createRuntimeConversationService(options: RuntimeConversationOptions) {
+  function supportsPermission(profile: { kind: string; acp?: boolean } | undefined) {
+    return (
+      !!profile &&
+      (['codex', 'pi', 'claude-code', 'antigravity'].includes(profile.kind) ||
+        (profile.kind === 'opencode' && profile.acp))
+    );
+  }
   function replyDelivery(
     purpose: ConversationView['purpose'],
     toolNames: readonly string[] | undefined,
@@ -322,11 +329,9 @@ export function createRuntimeConversationService(options: RuntimeConversationOpt
           input.conversation.runtimeProfileId ?? options.runtimeProfileId ?? 'default',
         ));
 
-      const userPermission =
-        selectedProfile &&
-        ['codex', 'pi', 'claude-code', 'antigravity'].includes(selectedProfile.kind)
-          ? input.conversation.runtimePermission
-          : undefined;
+      const userPermission = supportsPermission(selectedProfile)
+        ? input.conversation.runtimePermission
+        : undefined;
       // 后台任务显式要求审批时，即使用户选了完全访问，也须保留该约束。
       const requestedPermission =
         pack.runtime?.permission === 'ask'
@@ -1146,8 +1151,12 @@ export function createRuntimeConversationService(options: RuntimeConversationOpt
             : {}),
           ...(request.context.contextSnapshot ? { context: request.context.contextSnapshot } : {}),
         };
+      const turnInstruction =
+        continued && continuation !== undefined ? continuation : pack.instruction;
+      const historyText = (runTrigger.kind === 'human' ? request.triggerText : undefined) ?? '';
+      const historyStart = historyText ? turnInstruction.lastIndexOf(historyText) : -1;
       const instruction = [
-        continued && continuation !== undefined ? continuation : pack.instruction,
+        turnInstruction,
         ...(request.background?.originalInstruction
           ? [request.background.originalInstruction]
           : []),
@@ -1162,6 +1171,10 @@ export function createRuntimeConversationService(options: RuntimeConversationOpt
         context: {
           ...pack,
           instruction,
+          historyUserRange: {
+            start: Math.max(0, historyStart),
+            length: historyStart >= 0 ? historyText.length : 0,
+          },
         },
       });
       const memoryPrefix =
@@ -1422,7 +1435,7 @@ export function createRuntimeConversationService(options: RuntimeConversationOpt
     const configuredProfile = options.runtimes.list(context).find((p) => p.profileId === profileId);
     const kind = configuredProfile?.kind ?? session?.kind ?? profile(context, profileId).kind;
     const codexSidechat = conversation.purpose === 'history' && kind === 'codex';
-    const selectedPermission = ['codex', 'pi', 'claude-code', 'antigravity'].includes(kind)
+    const selectedPermission = supportsPermission(configuredProfile ?? { kind })
       ? (conversation.runtimePermission ??
         (codexSidechat ? undefined : configuredProfile?.defaultPermission))
       : undefined;
@@ -1860,18 +1873,12 @@ export function createRuntimeConversationService(options: RuntimeConversationOpt
     permission?: import('@hi-harness/contracts').RuntimePermission | null,
   ) {
     const selectedProfile = profile(context, profileId);
-    if (
-      permission != null &&
-      !['codex', 'pi', 'claude-code', 'antigravity'].includes(selectedProfile.kind)
-    )
+    if (permission != null && !supportsPermission(selectedProfile))
       throw new ApplicationError(
         'invalid_request',
-        'Session permissions require a Codex, Pi, Claude Code, or Antigravity profile',
+        'Session permissions are unavailable on this profile',
       );
-    if (
-      (selectedProfile.kind === 'pi' || selectedProfile.kind === 'antigravity') &&
-      permission === 'auto'
-    )
+    if (['pi', 'antigravity', 'opencode'].includes(selectedProfile.kind) && permission === 'auto')
       throw new ApplicationError('invalid_request', 'This profile supports ask or full permission');
     const previous = await conversations.get(context, id);
     let resolvedModel = model;
@@ -1901,24 +1908,38 @@ export function createRuntimeConversationService(options: RuntimeConversationOpt
         reportError(context, selectedProfile.kind, 'conversation.default_model', error);
       }
     }
-    const effectiveModel =
-      resolvedModel === undefined && previous.runtimeProfileId === profileId
-        ? previous.runtimeModel
-        : (resolvedModel ?? undefined);
-    if (
-      model &&
-      !(await chat.models(context, profileId)).some(
+    if (model) {
+      const available = (await chat.models(context, profileId)).filter(
         (m) =>
           m.id === model.id &&
           m.provider === model.provider &&
           m.configurationId === model.configurationId &&
           m.accountProviderId === model.accountProviderId &&
-          (!model.reasoningEffort || m.reasoningEfforts?.includes(model.reasoningEffort)) &&
           m.available !== false,
-      )
-    )
-      throw new ApplicationError('invalid_request', 'Model is unavailable for this Runtime');
+      );
+      if (
+        selectedProfile.acp &&
+        model.reasoningEffort === 'default' &&
+        available.some((m) => !m.reasoningEfforts?.length)
+      ) {
+        const { reasoningEffort: _legacyDefault, ...base } = model;
+        resolvedModel = base;
+      } else if (
+        !available.some(
+          (m) => !model.reasoningEffort || m.reasoningEfforts?.includes(model.reasoningEffort),
+        )
+      ) {
+        throw new ApplicationError('invalid_request', 'Model is unavailable for this Runtime');
+      }
+    }
+    const effectiveModel =
+      resolvedModel === undefined && previous.runtimeProfileId === profileId
+        ? previous.runtimeModel
+        : (resolvedModel ?? undefined);
     const existingLive = live.get(identity(context, id));
+    const confirmModel =
+      selectedProfile.kind === 'dsh' ||
+      (selectedProfile.kind === 'opencode' && selectedProfile.acp);
     let confirmedLiveUpdate:
       | {
           entry: LiveSession;
@@ -1928,7 +1949,7 @@ export function createRuntimeConversationService(options: RuntimeConversationOpt
         }
       | undefined;
     if (
-      selectedProfile.kind === 'dsh' &&
+      confirmModel &&
       existingLive &&
       existingLive.view.profileId === profileId &&
       existingLive.adapter.isCurrent?.() !== false &&
@@ -1945,7 +1966,14 @@ export function createRuntimeConversationService(options: RuntimeConversationOpt
         existingLive.view.model?.id !== candidateModel?.id ||
         existingLive.view.model?.provider !== candidateModel?.provider ||
         existingLive.view.model?.reasoningEffort !== candidateModel?.reasoningEffort;
-      if (modelChanged && existingLive.view.model?.provider === candidateModel?.provider) {
+      const canUseLiveCatalog =
+        selectedProfile.kind === 'opencode'
+          ? !previous.runtimeModel?.configurationId &&
+            !previous.runtimeModel?.accountProviderId &&
+            !effectiveModel?.configurationId &&
+            !effectiveModel?.accountProviderId
+          : existingLive.view.model?.provider === candidateModel?.provider;
+      if (modelChanged && canUseLiveCatalog) {
         const nextRuntime: NonNullable<ContextPack['runtime']> = {
           ...(existingLive.runtimeConfig ?? {}),
         };
@@ -1989,9 +2017,7 @@ export function createRuntimeConversationService(options: RuntimeConversationOpt
         id,
         profileId,
         resolvedModel,
-        ['codex', 'pi', 'claude-code', 'antigravity'].includes(selectedProfile.kind)
-          ? permission
-          : null,
+        supportsPermission(selectedProfile) ? permission : null,
         sidechatDefault,
       );
       if (confirmedLiveUpdate) {
@@ -2059,7 +2085,7 @@ export function createRuntimeConversationService(options: RuntimeConversationOpt
       current.view.model?.reasoningEffort === selected.runtimeModel?.reasoningEffort &&
       current.view.permission === (selected.runtimePermission ?? selectedProfile.defaultPermission);
     // ACP session creation can require CLI credentials. Open the session on the first turn.
-    if (sameSelection || selectedProfile.kind === 'dsh') return (await snapshot(context, id))!;
+    if (sameSelection || confirmModel) return (await snapshot(context, id))!;
     const state = await conversations.runtimeState(context, id);
     if (!state.turns.length) {
       const conversation = state.conversations[0]!;

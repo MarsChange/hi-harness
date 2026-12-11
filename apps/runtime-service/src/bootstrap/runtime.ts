@@ -12,6 +12,7 @@ import { createComputerUseAccess } from '@hi-harness/policy';
 import { prepareLocalCodexLogin } from '@hi-harness/credentials';
 import { randomBytes, generateKeyPairSync, createHash, randomUUID } from 'node:crypto';
 import { delimiter, join, dirname, resolve } from 'node:path';
+import { openCodePaths } from '../install/opencode-setup.js';
 import { homedir } from 'node:os';
 import { z } from 'zod';
 import { prepareAgentWorkspace, readTextFile, writePrivateTextFile } from '@hi-harness/fs';
@@ -75,7 +76,7 @@ const schema = z.strictObject({
     })
     .optional(),
   profiles: z.array(
-    z.discriminatedUnion('kind', [
+    z.union([
       z.strictObject({
         profileId: z.string().regex(/^[a-zA-Z0-9_-]{1,100}$/),
         kind: z.literal('dsh'),
@@ -131,7 +132,18 @@ const schema = z.strictObject({
       z.strictObject({
         profileId: z.string().regex(/^[a-zA-Z0-9_-]{1,100}$/),
         kind: z.literal('opencode'),
+        transport: z.literal('acp'),
+        scope,
+        directory: filePath,
+        home: filePath,
+        command: filePath.optional(),
+        commandArgs: z.array(z.string()).optional(),
+      }),
+      z.strictObject({
+        profileId: z.string().regex(/^[a-zA-Z0-9_-]{1,100}$/),
+        kind: z.literal('opencode'),
         scope: scope.optional(),
+        transport: z.literal('http').optional(),
         baseUrl: z.string().url(),
         directory: filePath,
         passwordFile: filePath.optional(),
@@ -279,7 +291,10 @@ export async function assembleRuntime(
         if (profile.command !== undefined) profile.command = resolveCommand(profile.command, base);
       } else if (profile.kind === 'opencode') {
         profile.directory = resolveConfigPath(profile.directory, base);
-        if (profile.passwordFile)
+        if (profile.transport === 'acp') {
+          profile.home = resolveConfigPath(profile.home, base);
+          if (profile.command) profile.command = resolveCommand(profile.command, base);
+        } else if (profile.passwordFile)
           profile.passwordFile = resolveConfigPath(profile.passwordFile, base);
       } else if (profile.kind === 'openclaw') {
         profile.tokenFile = resolveConfigPath(profile.tokenFile, base);
@@ -419,7 +434,23 @@ export async function assembleRuntime(
           },
         },
       });
-    else if (profile.kind === 'opencode') {
+    else if (profile.kind === 'opencode' && profile.transport === 'acp') {
+      profiles.push({
+        ...common,
+        historySidechat: true,
+        driver: {
+          kind: 'opencode',
+          options: {
+            transport: 'acp',
+            directory: profile.directory,
+            env: { ...process.env, ...openCodePaths(profile.home) },
+            ...(profile.command && { command: profile.command }),
+            ...(profile.commandArgs && { commandArgs: profile.commandArgs }),
+            customModels,
+          },
+        },
+      });
+    } else if (profile.kind === 'opencode') {
       const password = profile.passwordFile
         ? (await readTextFile(profile.passwordFile)).trim()
         : undefined;
@@ -946,7 +977,9 @@ export async function assembleRuntime(
             support:
               profile?.kind === 'codex'
                 ? 'Codex persists subtask completion results, delivers them back to the owning conversation and wakes that conversation'
-                : 'this runtime does not deliver native subtask results asynchronously, so do not end the parent turn expecting results to arrive automatically',
+                : runtimes.list(request).some((item) => item.profileId === profileId && item.acp)
+                  ? 'OpenCode reports native subtask results to the owning conversation when the CLI advertises child session updates'
+                  : 'this runtime does not deliver native subtask results asynchronously, so do not end the parent turn expecting results to arrive automatically',
           },
         });
         runtime.systemPrompt = [runtime.systemPrompt, delegation.text].filter(Boolean).join('\n');

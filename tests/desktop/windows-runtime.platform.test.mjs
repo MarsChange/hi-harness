@@ -96,10 +96,18 @@ test('Windows client bridge forwards Runtime, grouped task and Goal draft reques
   };
   const gateway = await start((request, response) => {
     response.setHeader('content-type', 'application/json');
+    if (
+      request.url === '/v1/harness-installations/opencode/setup' &&
+      request.headers.authorization !== 'Bearer ' + identity.token
+    ) {
+      response.writeHead(403).end(JSON.stringify({ error: 'forbidden' }));
+      return;
+    }
     response.end(JSON.stringify({ route: request.url, method: request.method }));
   });
   const accounts = desktopAccounts({ url: gateway, token: 'gateway' }, 'workspace', {
     requiresLogin: true,
+    ownsManagementTarget: true,
   });
   const origin = await start((request, response) =>
     accounts.handler(
@@ -125,6 +133,7 @@ test('Windows client bridge forwards Runtime, grouped task and Goal draft reques
       '/v1/runtime-profiles?kind=' + kind + '&view=selection',
     ]),
     ['GET', '/v1/harness-installations/codex?view=selected'],
+    ['GET', '/v1/harness-installations/opencode/setup'],
     ['GET', '/v1/runtime-profiles?view=main&profileId=pi'],
     ['GET', '/v1/runtime-profiles?view=selection'],
     ['GET', '/v1/runtime-profiles?view=selection&profileId=pi'],
@@ -148,6 +157,16 @@ test('Windows client bridge forwards Runtime, grouped task and Goal draft reques
     assert.equal(response.status, 200, route);
     assert.deepEqual(await response.json(), { route, method });
   }
+  assert.equal(
+    (
+      await fetch(origin + '/hh-api/v1/harness-installations/opencode/setup', {
+        method: 'POST',
+        headers: { ...headers, 'content-type': 'application/json' },
+        body: '{}',
+      })
+    ).status,
+    403,
+  );
   for (const route of [
     '/v1/runtime-profiles?profileId=pi',
     '/v1/tasks?limit=20&section=unknown',

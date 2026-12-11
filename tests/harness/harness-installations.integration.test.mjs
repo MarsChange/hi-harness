@@ -50,7 +50,7 @@ test('Pi discovery requires the packaged Extension and RPC peer to select a mode
   );
 });
 
-function acpPeer(name, version, trace) {
+function acpPeer(name, version, trace, agentVersion = '1.0.0') {
   return cliFixture(`
     if (process.argv.includes('--version')) {
       console.log(${JSON.stringify(version)});
@@ -60,8 +60,8 @@ function acpPeer(name, version, trace) {
         if (request.method !== 'initialize') process.exit(1);
         require('node:fs').appendFileSync(${JSON.stringify(trace)}, 'initialize\\n');
         console.log(JSON.stringify({ jsonrpc: '2.0', id: request.id, result: {
-          protocolVersion: 1, agentInfo: { name: ${JSON.stringify(name)}, version: '1.0.0' },
-          agentCapabilities: { loadSession: true }
+          protocolVersion: 1, agentInfo: { name: ${JSON.stringify(name)}, version: ${JSON.stringify(agentVersion)} },
+          agentCapabilities: { loadSession: true, mcpCapabilities: { http:true } }
         }}));
       });
     } else process.exit(1);
@@ -116,9 +116,32 @@ test('discovery reuses an earlier managed CLI and keeps Runtime credentials out 
     ),
     { mode: 0o700 },
   );
+  // New connections can use ACP while a saved HTTP profile still needs a 1.x CLI.
+  const newer = command.replace('opencode-1.19.4-managed', 'opencode-2.4.6-managed');
+  await mkdir(dirname(newer), { recursive: true });
+  await writeFile(
+    newer,
+    await cliFixture(
+      "console.log(process.argv.includes('--version') ? 'opencode v2.4.6' : 'serve')",
+    ),
+    { mode: 0o700 },
+  );
+  const local = { command: newer, args: [] };
+  assert.equal(await probeHarnessVersion(local), '2.4.6');
+  assert.equal(await probeHarness('opencode', local), undefined);
+  await writeFile(
+    newer,
+    await acpPeer('OpenCode', 'opencode v2.4.6', join(dir, 'opencode.trace'), '2.4.6'),
+  );
   const manager = createHarnessInstallations(dir, dir);
   const entry = await manager.discover('opencode');
-  assert.deepEqual(entry, { command, args: [], version: '1.19.4' });
+  assert.deepEqual(entry, { ...local, version: '2.4.6' });
+  assert.deepEqual(await manager.discover('opencode', false, undefined, 1), {
+    command,
+    args: [],
+    version: '1.19.4',
+  });
+  assert.deepEqual(await manager.discover('opencode', true), entry);
   assert.deepEqual(await manager.install('opencode'), entry);
 });
 

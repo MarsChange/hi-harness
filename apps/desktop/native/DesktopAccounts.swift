@@ -145,7 +145,7 @@ func allowedAuthorizationURL(_ url: URL) -> Bool {
         var selected = anonymous ? nil : try (credential ?? identity.current())
         if let active = selected, !active.local, ownsManagementTarget(config),
            (pluginPackageRequest || path == "/v1/harness-installations" || path.hasPrefix("/v1/harness-installations/")),
-           !path.hasSuffix("/connect") {
+           path != "/v1/harness-installations/opencode/setup", !path.hasSuffix("/connect") {
             // Verify that the signed-in account is still active before using the owned worker's device credential.
             _ = try await self.request("/v1/auth/session", credential: active)
             guard version == identity.revision, ownsManagementTarget(config) else { throw BridgeError(code: "identity_changed") }

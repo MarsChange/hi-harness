@@ -592,23 +592,25 @@ export function RunModal({
           </strong>
           <span>
             {t('desktop.timeline.inputTokens', { value: count(run.tokenUsage.inputTokens) })}
-            {run.tokenUsage.cachedInputTokens > 0 && (
-              <small>
-                {t('desktop.timeline.cachedTokens', {
-                  value: count(run.tokenUsage.cachedInputTokens),
-                })}
-              </small>
-            )}
+            {run.tokenUsage.cachedInputTokens !== undefined &&
+              run.tokenUsage.cachedInputTokens > 0 && (
+                <small>
+                  {t('desktop.timeline.cachedTokens', {
+                    value: count(run.tokenUsage.cachedInputTokens),
+                  })}
+                </small>
+              )}
           </span>
           <span>
             {t('desktop.timeline.outputTokens', { value: count(run.tokenUsage.outputTokens) })}
-            {run.tokenUsage.reasoningOutputTokens > 0 && (
-              <small>
-                {t('desktop.timeline.reasoningTokens', {
-                  value: count(run.tokenUsage.reasoningOutputTokens),
-                })}
-              </small>
-            )}
+            {run.tokenUsage.reasoningOutputTokens !== undefined &&
+              run.tokenUsage.reasoningOutputTokens > 0 && (
+                <small>
+                  {t('desktop.timeline.reasoningTokens', {
+                    value: count(run.tokenUsage.reasoningOutputTokens),
+                  })}
+                </small>
+              )}
           </span>
         </div>
       )}
@@ -983,7 +985,7 @@ export function ChatView({
   const rawModels =
     chat?.kind === 'codex' && activeCatalog?.error ? [] : (activeCatalog?.items ?? []);
   const models = runtimeModelChoices(rawModels, historyKind ?? selectedProfile?.kind ?? chat?.kind);
-  const listedModel = currentModelChoice(models, chat?.model);
+  const listedModel = currentModelChoice(models, chat?.model, chat?.kind);
   const selectedModelKey = listedModel
     ? modelKey(listedModel)
     : chat?.model
@@ -3607,67 +3609,69 @@ export function ChatView({
               >
                 <Icon name="plus" />
               </button>
-              {chat && ['codex', 'pi', 'claude-code', 'antigravity'].includes(chat.kind) && (
-                <PermissionMenu
-                  label={t('desktop.chat.permission', {
-                    mode: String(
-                      chat.permission
-                        ? t(permissionLabels[chat.permission].name)
-                        : historyKind === 'codex'
-                          ? t('desktop.chat.codexNativePermission')
-                          : t('desktop.chat.runtimeConfiguration'),
-                    ),
-                  })}
-                  icon={chat.permission ? permissionLabels[chat.permission].icon : 'shield'}
-                  danger={chat.permission === 'full'}
-                  busy={switchingPermission}
-                  disabled={selectionLocked}
-                  onOpen={() => setFullConfirm(false)}
-                >
-                  {(close) =>
-                    (chat.kind === 'pi' || chat.kind === 'antigravity'
-                      ? (['ask', 'full'] as const)
-                      : (['ask', 'auto', 'full'] as const)
-                    ).map((level) => (
-                      <button
-                        type="button"
-                        key={level}
-                        role="menuitemradio"
-                        aria-checked={chat.permission === level}
-                        className={level === 'full' ? 'danger' : ''}
-                        onClick={() => {
-                          if (level === chat.permission) return close();
-                          if (level === 'full' && !fullConfirm) return setFullConfirm(true);
-                          close();
-                          void open(profileId, setError, undefined, level);
-                        }}
-                      >
-                        <Icon name={permissionLabels[level].icon} />
-                        <strong>
-                          {level === 'full' && fullConfirm
-                            ? t('desktop.chat.confirmEnable')
-                            : t(permissionLabels[level].name)}
-                        </strong>
-                        <span>
-                          {level === 'full' && fullConfirm
-                            ? t(
-                                chat.kind === 'antigravity'
-                                  ? 'desktop.chat.antigravityFullConfirmHint'
-                                  : 'desktop.chat.fullAccessEnabledHint',
-                              )
-                            : level === 'full' && chat.kind === 'antigravity'
-                              ? t('desktop.chat.antigravityFullHint')
-                              : level === 'ask' && chat.kind === 'antigravity'
-                                ? t('desktop.chat.antigravityAskHint')
-                                : level === 'ask' && chat.kind === 'pi'
-                                  ? t('desktop.chat.askForCommandsAndEdits')
-                                  : t(permissionLabels[level].hint)}
-                        </span>
-                      </button>
-                    ))
-                  }
-                </PermissionMenu>
-              )}
+              {chat &&
+                (['codex', 'pi', 'claude-code', 'antigravity'].includes(chat.kind) ||
+                  (chat.kind === 'opencode' && !!chat.permission)) && (
+                  <PermissionMenu
+                    label={t('desktop.chat.permission', {
+                      mode: String(
+                        chat.permission
+                          ? t(permissionLabels[chat.permission].name)
+                          : historyKind === 'codex'
+                            ? t('desktop.chat.codexNativePermission')
+                            : t('desktop.chat.runtimeConfiguration'),
+                      ),
+                    })}
+                    icon={chat.permission ? permissionLabels[chat.permission].icon : 'shield'}
+                    danger={chat.permission === 'full'}
+                    busy={switchingPermission}
+                    disabled={selectionLocked}
+                    onOpen={() => setFullConfirm(false)}
+                  >
+                    {(close) =>
+                      (chat.kind === 'pi' || chat.kind === 'antigravity' || chat.kind === 'opencode'
+                        ? (['ask', 'full'] as const)
+                        : (['ask', 'auto', 'full'] as const)
+                      ).map((level) => (
+                        <button
+                          type="button"
+                          key={level}
+                          role="menuitemradio"
+                          aria-checked={chat.permission === level}
+                          className={level === 'full' ? 'danger' : ''}
+                          onClick={() => {
+                            if (level === chat.permission) return close();
+                            if (level === 'full' && !fullConfirm) return setFullConfirm(true);
+                            close();
+                            void open(profileId, setError, undefined, level);
+                          }}
+                        >
+                          <Icon name={permissionLabels[level].icon} />
+                          <strong>
+                            {level === 'full' && fullConfirm
+                              ? t('desktop.chat.confirmEnable')
+                              : t(permissionLabels[level].name)}
+                          </strong>
+                          <span>
+                            {level === 'full' && fullConfirm
+                              ? t(
+                                  chat.kind === 'antigravity'
+                                    ? 'desktop.chat.antigravityFullConfirmHint'
+                                    : 'desktop.chat.fullAccessEnabledHint',
+                                )
+                              : level === 'full' && chat.kind === 'antigravity'
+                                ? t('desktop.chat.antigravityFullHint')
+                                : level === 'ask' && chat.kind === 'antigravity'
+                                  ? t('desktop.chat.antigravityAskHint')
+                                  : level === 'ask' && chat.kind === 'pi'
+                                    ? t('desktop.chat.askForCommandsAndEdits')
+                                    : t(permissionLabels[level].hint)}
+                          </span>
+                        </button>
+                      ))
+                    }
+                  </PermissionMenu>
+                )}
               <div className="composer-primary-actions">
                 {!goal && (
                   <div

@@ -3,6 +3,7 @@ import {
   DshReferenceChat,
   verifyDshReferences,
 } from './dsh-reference-acceptance.jsx';
+import { configureOpenCodeChat, verifyOpenCodeModelPicker } from './opencode-model-acceptance.js';
 import { useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import { client, runtimeConnection } from '../src/renderer/host/chat-client.js';
@@ -61,6 +62,8 @@ const cliInstalled = {
 let recheckGate;
 let releaseInstall;
 let releaseSwitch;
+let openCodeConnected = false;
+let openCodeLoginReads = 0;
 let dshConfigured = false;
 let dshConfigureRunning = false;
 const acpSetupMode = mode === 'acp-setup' || mode === 'acp-setup-remote';
@@ -115,6 +118,13 @@ Object.assign(client, {
     items: taskRows.map(({ worker, state }) => ({ worker, state, count: 1 })),
   }),
   profiles: async (kind) => {
+    if (mode.startsWith('opencode-acp') && kind === 'opencode') {
+      const legacy = { ...profile(kind, 'ready', 'legacy'), capabilities: { version: '1.19.5' } };
+      const acp = { ...profile(kind, 'ready', 'local-acp'), capabilities: { version: '2.4.6' } };
+      return openCodeConnected ? [legacy, acp] : [legacy];
+    }
+    if (mode === 'opencode-unsupported' && kind === 'opencode')
+      return cliInstalled.opencode ? [profile(kind, 'ready')] : [];
     scanRequests.push('profiles/' + kind);
     if (kind === 'opencode' && mode === 'error') throw Error('fixture');
     if (mode === 'acp-profiles' && kind === 'dsh') {
@@ -132,13 +142,22 @@ Object.assign(client, {
     if (kind === 'openclaw') return [];
     return [profile(kind, kind === 'opencode' ? 'unavailable' : 'ready')];
   },
+  openCodeSetup: async () => ({
+    hasCredentials: openCodeLoginReads++ > 0,
+    command: 'env HOME=/fixture/opencode opencode auth login --standalone',
+  }),
   harnessInstallations: async () => {
     scanRequests.push('installations');
     return {
-      canManage: mode !== 'acp-member',
+      canManage: mode !== 'acp-member' && mode !== 'opencode-acp',
       ...cliInstalled,
       openclaw: false,
-      opencode: true,
+      ...(mode.startsWith('opencode-acp') && { openCodeAcpVersion: '2.4.6' }),
+      opencode: mode !== 'opencode-unsupported' || !!cliInstalled.opencode,
+      ...(mode === 'opencode-unsupported' &&
+        !cliInstalled.opencode && {
+          unsupportedOpenCode: { version: '3.0.0', managedVersion: '1.19.5' },
+        }),
       pi: true,
       codex: true,
     };
@@ -157,6 +176,10 @@ Object.assign(client, {
   }),
   installHarness: async (kind) => {
     installRequests.push(kind);
+    if (mode === 'opencode-unsupported' && kind === 'opencode') {
+      cliInstalled.opencode = true;
+      return { version: '1.19.5' };
+    }
     if (mode === 'acp' && kind === 'dsh') {
       await new Promise((resolve) => {
         releaseInstall = resolve;
@@ -169,6 +192,22 @@ Object.assign(client, {
     await new Promise((resolve) => setTimeout(resolve, 200));
     throw Error('harness_install_failed');
   },
+  ...(mode.startsWith('opencode-acp') && {
+    connectHarness: async (kind) => {
+      assert(kind === 'opencode', 'Unexpected runtime');
+      openCodeConnected = true;
+      return { profileId: 'local-acp' };
+    },
+  }),
+  ...(mode === 'opencode-unsupported' && {
+    connectHarness: async (kind) => {
+      assert(
+        cliInstalled.opencode && kind === 'opencode',
+        'Connected before installing a compatible CLI',
+      );
+      return { profileId: kind };
+    },
+  }),
   ...(acpSetupMode
     ? {
         harnessSetupStatus: async (kind) => makeAcpSetup(kind),
@@ -193,7 +232,12 @@ Object.assign(client, {
 
 const root = document.querySelector('#root');
 const screen = new URLSearchParams(location.search).get('screen') ?? 'tasks';
-const referenceChat = screen === 'references' ? configureDshReferenceChat(mode) : null;
+const referenceChat =
+  screen === 'references'
+    ? configureDshReferenceChat(mode)
+    : screen === 'opencode-chat'
+      ? configureOpenCodeChat()
+      : null;
 function App() {
   const language = useDesktopLanguage();
   const [currentProfileId, setCurrentProfileId] = useState('pi');
@@ -208,7 +252,7 @@ function App() {
       >
         {language === 'en' ? '简体中文' : 'English'}
       </button>
-      {screen === 'references' ? (
+      {referenceChat ? (
         <DshReferenceChat chat={referenceChat} />
       ) : screen === 'tasks' ? (
         <ItemsPage
@@ -356,6 +400,7 @@ async function verifyToast(fail, en, zh) {
 }
 
 async function verify() {
+  if (screen === 'opencode-chat') return verifyOpenCodeModelPicker(waitFor, changeLanguage);
   if (screen === 'references') return verifyDshReferences(waitFor, changeLanguage, mode);
   await waitFor(() =>
     screen === 'tasks'
@@ -364,6 +409,64 @@ async function verify() {
         ? text().includes('用户自定义技能说明')
         : item('button,span', '当前 Runtime'),
   );
+  if (mode.startsWith('opencode-acp')) {
+    const row = await waitFor(() => item('.settings-list-row', 'OpenCode'));
+    row.click();
+    await waitFor(() => item('dialog[open] footer button', '连接 OpenCode 2.4.6'));
+    if (mode === 'opencode-acp-login') {
+      await waitFor(() => text().includes('此配置尚未保存提供方凭据'));
+      assert(text().includes('opencode auth login --standalone'), 'Missing scoped login command');
+    } else assert(openCodeLoginReads === 0, 'Member requested host login metadata');
+    await changeLanguage('en');
+    if (mode === 'opencode-acp-login') {
+      (await waitFor(() => item('dialog[open] button', 'Refresh sign-in status'))).click();
+      await waitFor(() => text().includes('Provider credentials are saved.'));
+    }
+    const connect = await waitFor(() =>
+      item('dialog[open] footer button', 'Connect OpenCode 2.4.6'),
+    );
+    connect.click();
+    const option = await waitFor(() =>
+      item('dialog[open] li', 'local-acp')?.querySelector('.runtime-profile-action'),
+    );
+    assert(
+      item('dialog[open] li', '1.19.5') && item('dialog[open] li', '2.4.6'),
+      'Missing connected profile versions',
+    );
+    assert(
+      !item('dialog[open] footer button', 'Connect OpenCode 2.4.6') && !installRequests.length,
+      'Unexpected setup action after connecting',
+    );
+    option.click();
+    await waitFor(() => releaseSwitch);
+    releaseSwitch();
+    await waitFor(() =>
+      row.closest('.settings-list-entry')?.textContent.includes('Current runtime'),
+    );
+    return;
+  }
+  if (mode === 'opencode-unsupported') {
+    const row = () => item('.settings-list-row', 'OpenCode')?.closest('.settings-list-entry');
+    await waitFor(() => row()?.textContent.includes('已检测到 OpenCode 3.0.0'));
+    assert(row().textContent.includes('安装 1.19.5'), 'Missing compatible install action');
+    row().querySelector('.settings-list-row').click();
+    const drawer = () => root.querySelector('dialog[open]');
+    await waitFor(() => drawer()?.textContent.includes('当前不支持此版本'));
+    await changeLanguage('en');
+    await waitFor(() => drawer()?.textContent.includes('Detected OpenCode 3.0.0'));
+    const install = item('dialog[open] footer button', 'Install 1.19.5');
+    assert(
+      install && !install.disabled && installRequests.length === 0,
+      'Missing explicit install action',
+    );
+    install.click();
+    await waitFor(() => row().textContent.includes('Set as runtime'));
+    assert(
+      installRequests.join() === 'opencode' && !row().textContent.includes('3.0.0'),
+      'Stale unsupported version after setup',
+    );
+    return;
+  }
   if (screen === 'tasks') {
     assert(item('button', 'Nova负责'), 'The Chinese assistant filter label is missing');
   }

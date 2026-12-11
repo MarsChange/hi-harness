@@ -5,8 +5,8 @@ import type {
   RequestPermissionRequest,
   RequestPermissionResponse,
   SessionUpdate,
-} from '@agentclientprotocol/sdk';
-import type { DriverExecution } from './api.js';
+} from '@agentclientprotocol/sdk/unstable';
+import type { DriverExecution, Snapshot } from './api.js';
 import { traceText } from './extension.js';
 
 /** ACP v1 associates updates with a session and permits one pending prompt per session. */
@@ -26,6 +26,7 @@ export class AcpTurn {
     private readonly sessionId: string,
     private readonly timeoutMs: number,
     private readonly execution?: DriverExecution,
+    private readonly permissionMode?: Snapshot['permission'],
   ) {}
 
   cancel(): Promise<void> {
@@ -88,6 +89,10 @@ export class AcpTurn {
   ): Promise<RequestPermissionResponse> {
     const cancelled = { outcome: { outcome: 'cancelled' as const } };
     if (!this.execution || this.cancellation || signal.aborted || this.finished) return cancelled;
+    if (this.permissionMode === 'full') {
+      const once = params.options.find((option) => option.kind === 'allow_once');
+      return once ? { outcome: { outcome: 'selected', optionId: once.optionId } } : cancelled;
+    }
     const { toolCall } = params;
     const id = this.id + '/' + JSON.stringify(requestId);
     this.execution.started(this.id);

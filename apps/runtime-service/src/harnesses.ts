@@ -5,6 +5,7 @@ import { isHhHistory, isRuntimeKind, dataScopeKey } from '@hi-harness/contracts'
 import { createHarness, harnessModelProtocols, type Harness } from '@hi-harness/harness-adapter';
 import {
   createRuntimeHost as createHost,
+  acpReferences,
   dshReferences,
   type RuntimeProfileConfiguration as HostProfile,
 } from '@hi-harness/runtime';
@@ -76,8 +77,19 @@ function configureRuntimeProfile(
     (!profile.scope?.agentId || (configured.kind === 'openclaw' && !configured.options.agentId))
   )
     throw new Error(configured.kind + '_agent_binding_required');
+  const openCodeAcp =
+    configured.kind === 'opencode' && configured.options.transport === 'acp'
+      ? configured.options
+      : undefined;
+  const openCodeSource = {
+    id: 'opencode:' + profile.profileId,
+    profileId: profile.profileId,
+    label: 'OpenCode',
+    iconUrl: '/source-opencode.png',
+    searchable: true,
+  };
   async function entry(
-    kind: 'pi' | 'codex' | 'dsh' | 'antigravity' | 'claude-code',
+    kind: 'pi' | 'codex' | 'dsh' | 'antigravity' | 'claude-code' | 'opencode',
     native: { command?: string; commandArgs?: readonly string[]; env?: NodeJS.ProcessEnv },
   ): Promise<{
     env: NodeJS.ProcessEnv;
@@ -92,7 +104,9 @@ function configureRuntimeProfile(
         : options.harnessInstallations;
     const [env, selected] = await Promise.all([
       localHarnessEnvironment(native.env),
-      installations?.discover(kind),
+      kind === 'opencode'
+        ? installations?.discover(kind, true, undefined, 2)
+        : installations?.discover(kind),
     ]);
     if (!installations) return { env };
     if (!selected) throw new Error('harness_cli_missing');
@@ -105,7 +119,7 @@ function configureRuntimeProfile(
       commandArgs.push('--no-daemon');
     return {
       env,
-      ...(kind === 'dsh' || kind === 'claude-code'
+      ...(kind === 'dsh' || kind === 'claude-code' || kind === 'opencode'
         ? { entryIdentity: await acpEntryIdentity(selected) }
         : {}),
       command: selected.command,
@@ -116,15 +130,18 @@ function configureRuntimeProfile(
   return {
     ...base,
     managedEntry:
-      (configured.kind === 'codex' ||
-        configured.kind === 'antigravity' ||
-        configured.kind === 'claude-code' ||
-        configured.kind === 'dsh') &&
       !!options.harnessInstallations &&
-      (!configured.options.command ||
-        configured.options.command === configured.kind ||
-        (configured.kind === 'antigravity' && configured.options.command === 'agy') ||
-        (configured.kind === 'claude-code' && configured.options.command === 'claude')),
+      (openCodeAcp
+        ? !openCodeAcp.command || openCodeAcp.command === 'opencode'
+        : (configured.kind === 'codex' ||
+            configured.kind === 'antigravity' ||
+            configured.kind === 'claude-code' ||
+            configured.kind === 'dsh') &&
+          (!configured.options.command ||
+            configured.options.command === configured.kind ||
+            (configured.kind === 'antigravity' && configured.options.command === 'agy') ||
+            (configured.kind === 'claude-code' && configured.options.command === 'claude'))),
+    ...(openCodeAcp && { acp: true }),
     modelProtocols: protocols,
     desktopDefaultConnection: requireConnection === true,
     boundToolOrigin:
@@ -132,8 +149,9 @@ function configureRuntimeProfile(
       configured.kind === 'pi' ||
       configured.kind === 'antigravity' ||
       configured.kind === 'claude-code' ||
-      configured.kind === 'dsh',
-    ...(configured.kind === 'codex'
+      configured.kind === 'dsh' ||
+      (configured.kind === 'opencode' && configured.options.transport === 'acp'),
+    ...(configured.kind === 'codex' || openCodeAcp
       ? { nativeSessionScope: 'thread' as const }
       : configured.kind === 'pi'
         ? { nativeSessionScope: 'conversation-model' as const }
@@ -154,29 +172,41 @@ function configureRuntimeProfile(
               }),
           },
         }
-      : configured.kind === 'dsh' && profile.historySidechat === true
+      : openCodeAcp && profile.historySidechat
         ? {
             referenceSource: {
-              searchable: true,
-              id: 'dsh:' + profile.profileId,
-              profileId: profile.profileId,
-              label: 'DeepSeek Harness',
-              iconUrl: '/source-deepseek.svg',
-              open: async () => {
-                const { entryIdentity: _identity, ...resolved } = await entry(
-                  'dsh',
-                  configured.options,
-                );
-                return createHarness('dsh', {
-                  ...configured.options,
-                  ...resolved,
-                });
-              },
-              provider: (resource) => dshReferences(profile.profileId, resource),
+              ...openCodeSource,
+              open: async () =>
+                createHarness('opencode', {
+                  ...openCodeAcp,
+                  ...(await entry('opencode', openCodeAcp)),
+                }),
+              provider: (resource) => acpReferences(openCodeSource, resource),
             },
           }
-        : {}),
-    ...(configured.kind === 'pi' ? { defaultPermission: 'ask' as const } : {}),
+        : configured.kind === 'dsh' && profile.historySidechat === true
+          ? {
+              referenceSource: {
+                searchable: true,
+                id: 'dsh:' + profile.profileId,
+                profileId: profile.profileId,
+                label: 'DeepSeek Harness',
+                iconUrl: '/source-deepseek.svg',
+                open: async () => {
+                  const { entryIdentity: _identity, ...resolved } = await entry(
+                    'dsh',
+                    configured.options,
+                  );
+                  return createHarness('dsh', {
+                    ...configured.options,
+                    ...resolved,
+                  });
+                },
+                provider: (resource) => dshReferences(profile.profileId, resource),
+              },
+            }
+          : {}),
+    ...(configured.kind === 'pi' || openCodeAcp ? { defaultPermission: 'ask' as const } : {}),
     ...(configured.kind === 'antigravity' ? { defaultPermission: 'ask' as const } : {}),
     ...(configured.kind === 'codex' &&
     (configured.options.approvalPolicy === undefined ||
@@ -185,7 +215,7 @@ function configureRuntimeProfile(
       : {}),
     ...(configured.kind === 'openclaw'
       ? { resourceEndpoint: new URL(configured.options.url).href }
-      : configured.kind === 'opencode'
+      : configured.kind === 'opencode' && configured.options.transport !== 'acp'
         ? { resourceEndpoint: new URL(configured.options.baseUrl).href }
         : {}),
     ...(configured.kind === 'codex'
@@ -197,7 +227,7 @@ function configureRuntimeProfile(
           ),
         }
       : {}),
-    ...((configured.kind === 'codex' || configured.kind === 'pi') && {
+    ...((configured.kind === 'codex' || configured.kind === 'pi' || openCodeAcp) && {
       sidechatTitleInference: async (_context, input, customModel) =>
         withPrivateTempDirectory(async (cwd) => {
           let harness: Harness;
@@ -220,7 +250,26 @@ function configureRuntimeProfile(
                 modelProvider: customModel.provider,
               }),
             });
-          } else {
+          } else if (openCodeAcp) {
+            const resolved = await entry('opencode', openCodeAcp);
+            const base = JSON.parse(resolved.env.OPENCODE_CONFIG_CONTENT || '{}');
+            input.signal.throwIfAborted();
+            harness = createHarness('opencode', {
+              ...openCodeAcp,
+              ...resolved,
+              ephemeralSessions: true,
+              env: {
+                ...resolved.env,
+                OPENCODE_CONFIG_CONTENT: JSON.stringify({
+                  ...base,
+                  permissions: [{ action: '*', resource: '*', effect: 'deny' }],
+                  mcp: {},
+                }),
+              },
+              directory: cwd,
+              ...(customModel && { customModels: [customModel] }),
+            });
+          } else if (configured.kind === 'pi') {
             const {
               sessionDir: _sessions,
               shellEnvironment: _shell,
@@ -235,7 +284,7 @@ function configureRuntimeProfile(
               disableTools: true,
               ...(customModel && { customModels: [customModel] }),
             });
-          }
+          } else throw new Error('sidechat_title_inference_unavailable');
           const model = customModel ?? input.model;
           return completeHarnessInference(
             harness,
@@ -429,7 +478,14 @@ function configureRuntimeProfile(
           harness = createHarness('openclaw', { ...config.options, bridge: await bridge() });
         } else if (config.kind === 'opencode') {
           await profile.waitUntilReady?.();
-          harness = createHarness('opencode', { ...config.options, bridge: await bridge() });
+          if (config.options.transport === 'acp') {
+            const { entryIdentity: identity, ...resolved } = await entry(
+              config.kind,
+              config.options,
+            );
+            entryIdentity = identity;
+            harness = createHarness('opencode', { ...config.options, ...resolved });
+          } else harness = createHarness('opencode', { ...config.options, bridge: await bridge() });
         } else if (config.kind === 'pi')
           harness = createHarness('pi', {
             ...config.options,

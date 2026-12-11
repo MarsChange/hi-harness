@@ -5,6 +5,7 @@ import {
   pluginPackageSpec,
   isInstallableHarnessKind,
   type CodexInstallationStatus,
+  type HarnessInstallationStatus,
   type InstallableHarnessKind,
 } from '@hi-harness/contracts';
 import { execFile } from 'node:child_process';
@@ -269,6 +270,16 @@ async function installPackage(kind: ManagedInstallKind, stage: string, scratch: 
   }
 }
 
+function parseCliVersion(stdout: string) {
+  return /\bv?(\d+\.\d+\.\d+(?:-[\w.-]+)?(?:\+[\w.-]+)?)\b/.exec(stdout)?.[1];
+}
+
+// The local drivers support the 1.x HTTP API and the 2.x ACP CLI.
+function unsupportedOpenCode(kind: InstallKind, version: string) {
+  if (kind === 'opencode' && !/^[12]\./.test(version))
+    return { version, managedVersion: versions.opencode };
+}
+
 // This lightweight probe only reads a CLI version.
 async function cliVersion(entry: Entry, cwd: string, env: NodeJS.ProcessEnv) {
   const { stdout } = await exec(entry.command, [...entry.args, '--version'], {
@@ -278,7 +289,7 @@ async function cliVersion(entry: Entry, cwd: string, env: NodeJS.ProcessEnv) {
     cwd,
     env,
   });
-  return /\b\d+\.\d+\.\d+(?:[-+][\w.-]+)?\b/.exec(stdout)?.[0];
+  return parseCliVersion(stdout);
 }
 
 export async function probeHarnessVersion(entry: Entry) {
@@ -348,8 +359,34 @@ export async function probeHarness(kind: InstallKind, entry: Entry, signal?: Abo
         maxBuffer: 65536,
       });
       if (signal?.aborted) return;
-      const version = /\b\d+\.\d+\.\d+(?:[-+][\w.-]+)?\b/.exec(result.stdout)?.[0];
+      const version = parseCliVersion(result.stdout);
       if (!version) return;
+      if (unsupportedOpenCode(kind, version)) return version;
+      if (kind === 'opencode' && version.startsWith('2.')) {
+        const harness = createHarness('opencode', {
+          transport: 'acp',
+          directory: home,
+          command: entry.command,
+          commandArgs: entry.args,
+          env: options.env,
+        });
+        const stop = () => {
+          void harness.dispose().catch(() => {});
+        };
+        signal?.addEventListener('abort', stop, { once: true });
+        try {
+          const info = await harness.describe();
+          return !signal?.aborted &&
+            info.availability === 'ready' &&
+            info.version === version &&
+            info.capabilities.tools
+            ? version
+            : undefined;
+        } finally {
+          signal?.removeEventListener('abort', stop);
+          await harness.dispose();
+        }
+      }
       {
         const command = kind === 'opencode' ? 'serve' : 'gateway';
         const help = await exec(entry.command, [...entry.args, command, '--help'], {
@@ -515,11 +552,19 @@ export function createHarnessInstallations(
     probes.set(key, result);
     return result;
   }
-  type Found = Entry & { version: string };
+  type Found = Entry & {
+    version: string;
+    unsupportedOpenCode?: HarnessInstallationStatus['unsupportedOpenCode'];
+  };
   let findingCodex: Promise<Found | undefined> | undefined;
   let inspectingCodex: Promise<Found | undefined> | undefined;
-  function discover(kind: InstallKind, versionOnly = false, signal?: AbortSignal) {
-    if (kind !== 'codex') return find(kind, versionOnly, signal);
+  function discover(
+    kind: InstallKind,
+    versionOnly = false,
+    signal?: AbortSignal,
+    openCodeMajor?: 1 | 2,
+  ) {
+    if (kind !== 'codex') return find(kind, versionOnly, signal, openCodeMajor);
     if (signal) return find(kind, versionOnly, signal);
     if (versionOnly)
       return (inspectingCodex ??= find(kind, true).finally(() => {
@@ -529,9 +574,16 @@ export function createHarnessInstallations(
       findingCodex = undefined;
     }));
   }
-  async function find(kind: InstallKind, versionOnly = false, signal?: AbortSignal) {
+  async function find(
+    kind: InstallKind,
+    versionOnly = false,
+    signal?: AbortSignal,
+    openCodeMajor?: 1 | 2,
+  ): Promise<Found | undefined> {
     if (!selectedHarnesses().includes(kind) || signal?.aborted) return;
     const seen = new Set<string>();
+    let unsupported: Found | undefined;
+    let httpEntry: Found | undefined;
     for await (const entry of candidates(kind, signal)) {
       if (signal?.aborted) return;
       const key = JSON.stringify(entry);
@@ -544,13 +596,27 @@ export function createHarnessInstallations(
         continue;
       if (signal?.aborted) return;
       const version =
-        versionOnly && kind !== 'antigravity' && kind !== 'dsh' && kind !== 'claude-code'
+        versionOnly &&
+        kind !== 'opencode' &&
+        kind !== 'antigravity' &&
+        kind !== 'dsh' &&
+        kind !== 'claude-code'
           ? kind === 'codex'
             ? await versionForStatus(entry.command)
             : await probeHarnessVersion(entry)
           : await probe(kind, entry, signal);
       if (signal?.aborted) return;
       if (version) {
+        if (openCodeMajor && !version.startsWith(openCodeMajor + '.')) continue;
+        if (kind === 'opencode' && !openCodeMajor && version.startsWith('1.')) {
+          httpEntry ??= { ...entry, version };
+          continue;
+        }
+        const incompatible = unsupportedOpenCode(kind, version);
+        if (incompatible) {
+          unsupported ??= { ...entry, version, unsupportedOpenCode: incompatible };
+          continue;
+        }
         if (kind === 'codex' && (await selection()).lastVerified !== entry.command) {
           await updatePrivateTextFile(selectionFile, (current) =>
             JSON.stringify({ ...parseSelection(current), lastVerified: entry.command }),
@@ -559,6 +625,7 @@ export function createHarnessInstallations(
         return { ...entry, version };
       }
     }
+    return signal?.aborted ? undefined : (httpEntry ?? unsupported);
   }
   const pending = new Map<
     InstallKind,
@@ -568,7 +635,7 @@ export function createHarnessInstallations(
     if (!selectedHarnesses().includes(kind)) throw new Error('harness_unavailable');
     if (!isInstallableHarnessKind(kind)) throw new Error('harness_install_unsupported');
     const current = await discover(kind);
-    if (current) return current;
+    if (current && !current.unsupportedOpenCode) return current;
     if (kind === 'codex') {
       const command = await distributionCodex(directory, resources);
       if (!command) {
@@ -580,12 +647,13 @@ export function createHarnessInstallations(
     } else {
       await installPrivateDirectory(root(kind), async (stage, scratch) => {
         await installPackage(kind, stage, scratch);
-        if (!(await probeHarness(kind, managedEntry(kind, stage))))
+        const version = await probeHarness(kind, managedEntry(kind, stage));
+        if (!version || unsupportedOpenCode(kind, version))
           throw new Error('harness_install_probe_failed');
       });
     }
     const result = await discover(kind);
-    if (!result) throw new Error('harness_install_probe_failed');
+    if (!result || result.unsupportedOpenCode) throw new Error('harness_install_probe_failed');
     return result;
   }
   async function codexCandidates() {

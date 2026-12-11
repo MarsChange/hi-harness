@@ -707,6 +707,7 @@ export class Harness {
       options.userInputDeniedReason,
       options.diagnosticActivity,
       options.diagnosticConversation,
+      options.historyUserText,
     );
     this.executions.set(execution.id, execution);
     const abort = () => {

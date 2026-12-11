@@ -86,6 +86,16 @@ export async function routeRuntime(
         'forbidden',
         'Runtime installation management requires an administrator credential',
       );
+    if (
+      parts.length === 4 &&
+      kind === 'opencode' &&
+      parts[3] === 'setup' &&
+      request.method === 'GET' &&
+      service.openCodeSetup
+    ) {
+      send(await service.openCodeSetup(context));
+      return true;
+    }
     if (parts.length === 3 && kind === 'codex' && request.method === 'GET') {
       send(await service.codexStatus(context, url.searchParams.get('view') === 'selected'));
       return true;

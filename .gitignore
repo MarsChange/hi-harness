@@ -14,6 +14,8 @@ hh.json
 hh.local.json
 /codex-cli-release-aarch64-apple-darwin.json
 /harnesses/codex-entry.json
+/desktop-harnesses.json
+/harnesses/desktop-opencode-*/
 .runtime/
 /apps/desktop/public/hh-default-pet/
 .data/

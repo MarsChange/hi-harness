@@ -516,13 +516,13 @@ export class PiDriver implements DriverPort {
     let text = '';
     let item = 0;
     let failureReason: RunFailureReason | undefined;
-    const usage: TokenUsage = {
+    const usage = {
       inputTokens: 0,
       cachedInputTokens: 0,
       outputTokens: 0,
       reasoningOutputTokens: 0,
       totalTokens: 0,
-    };
+    } satisfies TokenUsage;
     const addUsage = (value: Usage) => {
       usage.inputTokens += value.input + value.cacheRead + value.cacheWrite;
       usage.cachedInputTokens += value.cacheRead;

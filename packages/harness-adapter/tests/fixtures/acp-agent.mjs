@@ -173,12 +173,57 @@ for await (const line of createInterface({ input: process.stdin })) {
   } else if (method === 'session/prompt') {
     const { sessionId, prompt } = params;
     const textBlocks = prompt.filter((block) => block.type === 'text');
-    const input = textBlocks.at(-1)?.text ?? '';
+    const lastText = textBlocks.at(-1)?.text ?? '';
+    const input =
+      peerName === 'OpenCode'
+        ? lastText.replace(/^\n\[hi-harness input [0-9a-f-]{36} chars \d+\]\n/, '')
+        : lastText;
     const richBlocks = prompt.filter((block) => block.type !== 'text');
     start.set(sessionId, id);
     const server = servers.get(sessionId);
     if (process.argv[3]?.endsWith('.jsonl'))
       appendFileSync(process.argv[3], JSON.stringify(prompt) + '\n');
+    if (peerName === 'OpenCode' && input === 'cache-write') {
+      send({
+        id,
+        result: {
+          stopReason: 'end_turn',
+          usage: {
+            inputTokens: 6,
+            cachedReadTokens: 0,
+            cachedWriteTokens: 3,
+            outputTokens: 4,
+            thoughtTokens: 6,
+            totalTokens: 19,
+          },
+        },
+      });
+      continue;
+    }
+    if (peerName === 'OpenCode' && input === 'child-session') {
+      for (const root of ['unbound', sessionId]) {
+        for (const status of ['running', 'completed']) {
+          send({
+            method: 'opencode/session/child_update',
+            params: {
+              rootSessionId: root,
+              parentSessionId: root,
+              childSessionId: 'ses_child',
+              type: 'status',
+              status,
+            },
+          });
+        }
+      }
+      send({
+        id,
+        result: {
+          stopReason: 'end_turn',
+          usage: { inputTokens: 8, outputTokens: 4, totalTokens: 12 },
+        },
+      });
+      continue;
+    }
     if (input === 'mcp-endpoint') {
       update(sessionId, {
         sessionUpdate: 'agent_message_chunk',

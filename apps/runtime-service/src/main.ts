@@ -334,6 +334,7 @@ async function main(
         }),
         deferBackgroundStartup,
         harnessInstallations: installations,
+        openCodeSetup: harnesses.openCodeSetup,
         connectManagedHarness: harnesses.connect,
         ...dependencies,
         ...(storageControlToken ? { storageControlToken } : {}),

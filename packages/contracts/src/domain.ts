@@ -106,6 +106,8 @@ export interface ContextPack {
   systemContext?: string;
   /** Original Run trigger, frozen by the dispatch owner rather than inferred from prompt text. */
   runTrigger?: RunTrigger;
+  /** UTF-16 span of the user's own text in the final instruction, for native history. */
+  historyUserRange?: { start: number; length: number };
   /** Trusted latest native-dispatch time (exclusive), not a running-job deadline. */
   latestStartAt?: number;
   /** Host-owned link to the user Run whose missing reply this platform turn repairs. */
