@@ -329,13 +329,19 @@ test('Runtime Service supports creating and continuing multi-turn sidechats on A
     { timeout: 12_000, interval: 60 },
   );
 
+  const nextModel = { provider: 'mock-provider', id: 'mock-alt' };
+  const switched = await client.selectRuntime(ocDraft.conversationId, {
+    profileId: 'opencode',
+    model: nextModel,
+  });
+  assert.deepEqual(switched.model, nextModel);
   await client.send(ocDraft.conversationId, 'OpenCode second turn', 'oc-t2');
   await t.waitFor(
     async () => {
       const snap = await client.get(ocDraft.conversationId);
       const replies = snap.messages.filter((m) => m.role === 'assistant');
       assert.equal(replies.length, 2);
-      assert.match(replies[1].text, /turn=2/);
+      assert.match(replies[1].text, /turn=2 model=mock-provider\/mock-alt/);
       assert.equal(snap.nativeSessionId, ocNativeId);
     },
     { timeout: 12_000, interval: 60 },
@@ -383,7 +389,7 @@ test('Runtime Service supports creating and continuing multi-turn sidechats on A
       const snap = await client.get(ocDraft.conversationId);
       const replies = snap.messages.filter((m) => m.role === 'assistant');
       assert.equal(replies.length, 3);
-      assert.match(replies[2].text, /turn=3/);
+      assert.match(replies[2].text, /turn=3 model=mock-provider\/mock-alt/);
       assert.equal(snap.nativeSessionId, ocNativeId);
     },
     { timeout: 12_000, interval: 60 },
