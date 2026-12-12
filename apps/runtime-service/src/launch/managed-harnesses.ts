@@ -234,6 +234,7 @@ export function createManagedHarnesses(
     if (harness.kind === 'opencode') {
       profile = {
         ...common,
+        sidechat: true,
         kind: 'opencode',
         driver: {
           kind: 'opencode',
@@ -340,7 +341,8 @@ export function createManagedHarnesses(
     return {
       id,
       profile: {
-        historySidechat: true,
+        sidechat: true,
+        nativeHistory: true,
         profileId: id,
         hostId: 'local',
         kind: 'opencode',

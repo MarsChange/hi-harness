@@ -77,6 +77,7 @@ function configureRuntimeProfile(
     (!profile.scope?.agentId || (configured.kind === 'openclaw' && !configured.options.agentId))
   )
     throw new Error(configured.kind + '_agent_binding_required');
+  const nativeHistory = profile.nativeHistory ?? profile.historySidechat === true;
   const openCodeAcp =
     configured.kind === 'opencode' && configured.options.transport === 'acp'
       ? configured.options
@@ -172,7 +173,7 @@ function configureRuntimeProfile(
               }),
           },
         }
-      : openCodeAcp && profile.historySidechat
+      : openCodeAcp && nativeHistory
         ? {
             referenceSource: {
               ...openCodeSource,
@@ -184,7 +185,7 @@ function configureRuntimeProfile(
               provider: (resource) => acpReferences(openCodeSource, resource),
             },
           }
-        : configured.kind === 'dsh' && profile.historySidechat === true
+        : configured.kind === 'dsh' && nativeHistory
           ? {
               referenceSource: {
                 searchable: true,

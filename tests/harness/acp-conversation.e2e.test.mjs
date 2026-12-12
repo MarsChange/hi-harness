@@ -883,9 +883,13 @@ test('OpenCode ACP configuration resolves scoped homes and rechecks only the man
       (await client.profiles('opencode')).map((p) => [p.profileId, p.availability]),
     );
   assert.deepEqual(await availability(), { 'managed-acp': 'ready', 'pinned-acp': 'ready' });
-  assert.ok(
-    !(await client.referenceSources()).some((source) => source.profileId === 'other-account'),
-  );
+  const sources = await client.referenceSources();
+  assert.ok(!sources.some((source) => source.profileId === 'other-account'));
+  assert.ok(sources.some((source) => source.profileId === 'pinned-acp'));
+  const history = await client.historySessions('pinned-acp');
+  assert.equal(history.items[0].nativeSessionId, 'history-page-1-session');
+  const draft = await client.createHistoryDraft('pinned-acp', 'opencode-sidechat');
+  assert.equal(draft.permission, 'ask');
   entry = undefined;
   assert.equal((await client.harnessInstallation('opencode')).opencode, false);
   assert.deepEqual(await availability(), { 'managed-acp': 'unavailable', 'pinned-acp': 'ready' });
