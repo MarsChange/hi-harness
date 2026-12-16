@@ -47,8 +47,8 @@ function turnId(row: Message) {
   return row.type === 'user' ? turnPrefix.exec(row.text)?.[1] : undefined;
 }
 
-// Only inspect the selected native session on a cold bind. A completed checkpoint
-// replaces the earlier context, even though the archive still contains those rows.
+// Stop at the latest completed checkpoint. Earlier messages remain in the
+// archive but no longer represent the active context.
 export async function restoredInstructions(options: OpenCodeAcpOptions, id: string) {
   try {
     const deadline = Date.now() + (options.timeoutMs ?? 15_000);

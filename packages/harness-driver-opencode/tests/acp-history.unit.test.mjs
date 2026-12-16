@@ -368,6 +368,38 @@ test('OpenCode checks the fork history when a partial reply has no terminal rece
   assert.deepEqual(await send(await h.forkConversation(nativeId, opts)), []);
 });
 
+test('OpenCode rechecks compaction while closed before the first resumed prompt', async (t) => {
+  const { h, nativeId, opts, parent, save, messages, prompts, send } = await openReceiptFixture(t);
+  const original = await send(parent);
+  assert.equal(original.length, 1);
+  await h.closeSession(parent.id);
+  const [first] = await prompts();
+  messages.push({
+    id: 'user',
+    type: 'user',
+    text: first.map((b) => b.text).join('\n'),
+    time: { created: 1 },
+  });
+  await save();
+  const unchanged = await h.continueConversation(nativeId, opts);
+  assert.deepEqual(await send(unchanged), []);
+  await h.closeSession(unchanged.id);
+  messages.push({
+    id: 'checkpoint',
+    type: 'compaction',
+    status: 'completed',
+    time: { created: 2 },
+  });
+  await save('ses_fork_1');
+  const branch = await h.forkConversation(nativeId, opts);
+  assert.deepEqual(await send(branch), original);
+  assert.deepEqual(await send(branch), []);
+  await save();
+  const resumed = await h.continueConversation(nativeId, opts);
+  assert.deepEqual(await send(resumed), original);
+  assert.deepEqual(await send(resumed), []);
+});
+
 test('OpenCode confirms the exact lost turn, forks delivered instructions and invalidates them on compaction', async (t) => {
   const { h, nativeId, opts, parent, save, messages, prompts, send } = await openReceiptFixture(t);
   const lost = await h.run(parent.id, 'lost-response');
@@ -391,7 +423,9 @@ test('OpenCode confirms the exact lost turn, forks delivered instructions and in
   assert.deepEqual(await send(fork), [first[1]]);
   assert.deepEqual(await send(fork), []);
   await h.closeSession(parent.id);
+  await save('ses_fork_2');
   assert.deepEqual(await send(await h.forkConversation(nativeId, opts)), []);
+  await save('ses_fork_3');
   const changed = await h.forkConversation(nativeId, { systemPrompt: 'Changed' });
   assert.match((await send(changed))[0].text, /Changed/);
   assert.deepEqual(await send(changed), []);

@@ -317,6 +317,57 @@ for (const failure of ['disconnect', 'timeout']) {
   });
 }
 
+test('DSH rechecks compaction while closed before the first resumed prompt', async (t) => {
+  const { sdk, home, dir } = await archiveFixture(t);
+  const path = join(dir, 'session.v4.jsonl.zstd');
+  const opts = { systemPrompt: 'Alpha', cwd: header(4).cwd };
+  const block = 'Runtime instructions:\n[hi-harness instructions chars 5]\nAlpha\n\n';
+  const original = block + '[hi-harness input ' + randomUUID() + ']\nFirst';
+  await writeFile(
+    path,
+    zstdCompressSync(
+      jsonl(
+        header(4),
+        row('user/message', 1, {
+          role: 'user',
+          source: { kind: 'user' },
+          content: [text(original)],
+        }),
+      ),
+    ),
+  );
+  async function send(session) {
+    const run = sdk.startRun(session.id, 'inspect-selection');
+    const events = await Array.fromAsync(run.events());
+    assert.equal((await run.result).status, 'completed');
+    assert.ok(!events.some((event) => event.type === 'context.compacted'));
+    const wire = await readFile(join(home, 'prompts.jsonl'), 'utf8');
+    const blocks = JSON.parse(wire.trim().split('\n').at(-1));
+    return blocks.filter((b) => b.text.startsWith('Runtime instructions:'));
+  }
+  const session = await sdk.continueConversation(archivedId, opts);
+  assert.deepEqual(await send(session), []);
+  await sdk.closeSession(session.id);
+  await appendFile(
+    path,
+    zstdCompressSync(
+      jsonl(row('compaction/end', 2, { compactionId: 'failed', error: 'summary failed' })),
+    ),
+  );
+  const unchanged = await sdk.continueConversation(archivedId, opts);
+  assert.deepEqual(await send(unchanged), []);
+  await sdk.closeSession(unchanged.id);
+  await appendFile(
+    path,
+    zstdCompressSync(jsonl(row('compaction/end', 3, { compactionId: 'detached' }))),
+  );
+  const resumed = await sdk.continueConversation(archivedId, opts);
+  const restored = await send(resumed);
+  assert.equal(restored.length, 1);
+  assert.ok(restored[0].text.startsWith(block));
+  assert.deepEqual(await send(resumed), []);
+});
+
 test('DSH checks the latest instruction block and follows appended compaction records', async (t) => {
   const { sdk, home, dir } = await archiveFixture(t);
   const path = join(dir, 'session.v4.jsonl.zstd');

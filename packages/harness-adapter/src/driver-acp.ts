@@ -701,6 +701,8 @@ export class AcpDriver implements DriverPort {
   ) {
     const defaultSelection = defaultSelectionFromOptions(options);
     const history = this.instructionHistory(id, snapshot.cwd ?? this.options.cwd);
+    // Another client may have compacted or revised the context while detached.
+    const recheckClosedReceipt = history && this.closedReceipts.has(id);
     const session: NativeSession = {
       process: native,
       instructions: new AcpInstructions(snapshot.systemPrompt, prior),
@@ -712,8 +714,7 @@ export class AcpDriver implements DriverPort {
     };
     try {
       if (snapshot.model) await this.updateModelSelection(id, session, snapshot.model);
-      // A lost reply can leave a newer revision in native history than in the cache.
-      if (prior && (!prior.delivered || prior.pending)) {
+      if (prior && (recheckClosedReceipt || !prior.delivered || prior.pending)) {
         const hash = await history?.restore();
         if (hash) {
           prior.delivered = hash;
@@ -770,7 +771,7 @@ export class AcpDriver implements DriverPort {
     try {
       // The parent may have started a prompt while we were mounting tools.
       this.requireSettledPrompt(id);
-      const parent = this.sessions.get(id)?.instructions.receipt ?? this.closedReceipts.get(id);
+      const parent = this.sessions.get(id)?.instructions.receipt;
       const delivered = parent?.pending ? undefined : parent?.delivered;
       const result = await native.connection.agent.request<ForkSessionResponse, ForkSessionRequest>(
         'session/fork',
@@ -784,9 +785,12 @@ export class AcpDriver implements DriverPort {
       if (!result.sessionId || result.sessionId === id)
         throw new Error('Invalid ACP fork identity');
       this.reserveSession(result.sessionId);
-      // Read the child's copy if the parent changed or a prompt lost its acknowledgement.
+      // Check the child's history unless the parent stayed open and unchanged.
+      const current = this.sessions.get(id)?.instructions.receipt;
       const inherited =
-        delivered && delivered === parent?.delivered && !parent.pending ? { delivered } : {};
+        delivered && current === parent && delivered === current?.delivered && !current.pending
+          ? { delivered }
+          : {};
       await this.bindSession(
         native,
         result.sessionId,
