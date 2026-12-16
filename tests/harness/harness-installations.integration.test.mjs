@@ -1,10 +1,13 @@
 import assert from 'node:assert/strict';
+import { execFile } from 'node:child_process';
+import { promisify } from 'node:util';
 import test from 'node:test';
 import { createServer } from 'node:http';
 import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import { delimiter, dirname, join } from 'node:path';
 import { homedir, tmpdir } from 'node:os';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+import { distributionRoot } from '../../scripts/dev/distribution.mjs';
 import {
   createHarnessInstallations,
   probeHarness,
@@ -360,8 +363,9 @@ test('Gemini discovery requires an ACP peer handshake', async (t) => {
   );
 });
 
-test('Claude Code discovery requires a stream-json control handshake', async (t) => {
+test('Claude Code prefers a working PATH entry and falls back to a verified managed installation', async (t) => {
   const dir = await temporary(t);
+  usePath(t, dir);
   const impostor = join(dir, cliName('claude'));
   await writeFile(impostor, await cliFixture("console.log('2.1.337 (Claude Code)')"), {
     mode: 0o700,
@@ -376,6 +380,30 @@ test('Claude Code discovery requires a stream-json control handshake', async (t)
     await probeHarness('claude-code', { command: process.execPath, args: [mockClaude] }),
     '2.1.337',
   );
+  const cli = await cliFixture(`import(${JSON.stringify(pathToFileURL(mockClaude).href)})`);
+  const managed = join(
+    dir,
+    'harnesses/tools/claude-code-2.1.337-managed/node_modules/@anthropic-ai/claude-code/bin/claude.exe',
+  );
+  await mkdir(dirname(managed), { recursive: true });
+  await writeFile(managed, cli, { mode: 0o700 });
+  const manager = createHarnessInstallations(dir, dir);
+  const expected = { command: managed, args: [], version: '2.1.337' };
+  assert.deepEqual(await manager.discover('claude-code', true), expected);
+  assert.deepEqual(await manager.install('claude-code'), expected);
+  const { stdout } = await promisify(execFile)(
+    process.execPath,
+    [join(distributionRoot, 'dist/desktop.js'), 'inspect-onboarding-harnesses', dir, dir],
+    { env: { ...process.env, HOME: dir, USERPROFILE: dir } },
+  );
+  const early = JSON.parse(stdout);
+  assert.equal(early['claude-code'], true);
+  assert.equal(
+    early.claudeCodeLoginCommand,
+    (process.platform === 'win32' ? '& ' : '') + `'${managed}' auth login`,
+  );
+  await writeFile(impostor, cli);
+  assert.deepEqual(await manager.install('claude-code'), { ...expected, command: impostor });
 });
 
 async function geminiCatalog(t, beforeReply) {

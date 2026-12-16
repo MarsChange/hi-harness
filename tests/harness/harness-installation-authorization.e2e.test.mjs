@@ -47,7 +47,7 @@ async function start(t, accounts, extra = {}, profiles = []) {
     },
     install: async (kind) => {
       calls.push(kind);
-      return { version: '1.0.0' };
+      return { command: join(root, kind), args: [], version: '1.0.0' };
     },
     codexStatus: async () => ({ runningPath: '/test/codex', localAccountKey: 'test-account-key' }),
     selectCodex: async () => {
@@ -216,7 +216,7 @@ test('zero-profile Runtime separates installation privileges from account-scoped
     (await request(member.token, '/antigravity/configure', { clear: true })).status,
     403,
   );
-  for (const kind of ['dsh']) {
+  for (const kind of ['dsh', 'claude-code']) {
     const before = probes.length;
     assert.deepEqual(await request(member.token, '/' + kind + '/status'), {
       status: 200,
@@ -510,33 +510,45 @@ test('signed-in employee keeps account scope; only an owned desktop can use its 
     });
     assert.equal((await call('/pi/install', 'POST')).status, ownsManagementTarget ? 200 : 403);
     assert.equal((await call('/dsh/install', 'POST')).status, ownsManagementTarget ? 200 : 403);
+    assert.equal(
+      (await call('/claude-code/install', 'POST')).status,
+      ownsManagementTarget ? 200 : 403,
+    );
     assert.deepEqual((await call('/opencode/connect', 'POST')).body, {
       profileId: 'employee-opencode',
     });
   }
   assert.equal(pluginInstalls, 1);
-  assert.deepEqual(calls, ['pi', 'dsh']);
+  assert.deepEqual(calls, ['pi', 'dsh', 'claude-code']);
 });
 
-test('single-harness status endpoint checks antigravity readiness and desktop proxy routes allow it', async (t) => {
+test('the desktop proxy supports Antigravity setup and Claude Code installation and recheck', async (t) => {
   const admin = localAccount('operator', true);
+  const member = localAccount('member');
   let antigravityInstalled = false;
+  let claudeInstalled = false;
+  const claudeEntry = { command: "/test/Ada's tools/claude.exe", args: [], version: '2.1.348' };
   const installations = {
     discover: async (kind) => {
       if (kind === 'codex') return { command: '/test/codex', args: [], version: '1.0.0' };
       if (kind === 'antigravity' && antigravityInstalled)
         return { command: '/test/agy', args: [], version: '1.5.26' };
+      if (kind === 'claude-code' && claudeInstalled) return claudeEntry;
       return undefined;
     },
     install: async (kind) => {
       if (kind === 'antigravity') antigravityInstalled = true;
+      if (kind === 'claude-code') {
+        claudeInstalled = true;
+        return claudeEntry;
+      }
       return { version: '1.5.26' };
     },
     codexStatus: async () => ({ runningPath: '/test/codex', localAccountKey: 'test-account-key' }),
     selectCodex: async () => {},
     updateCodex: async () => {},
   };
-  const { request, url } = await start(t, [admin], { harnessInstallations: installations });
+  const { request, url } = await start(t, [admin, member], { harnessInstallations: installations });
   assert.deepEqual(await request(admin.token, '/antigravity/status'), {
     status: 200,
     body: { antigravity: false, canManage: true },
@@ -616,4 +628,23 @@ test('single-harness status endpoint checks antigravity readiness and desktop pr
   );
   assert.equal(proxiedClaude.status, 200);
   assert.deepEqual(await proxiedClaude.json(), { 'claude-code': false, canManage: true });
+  assert.equal((await request(member.token, '/claude-code/install', {})).status, 403);
+  assert.equal(claudeInstalled, false);
+  assert.deepEqual(await client.installHarness('claude-code'), { version: '2.1.348' });
+  const expectedLogin =
+    process.platform === 'win32'
+      ? "& '/test/Ada''s tools/claude.exe' auth login"
+      : "'/test/Ada'\\''s tools/claude.exe' auth login";
+  for (const status of [
+    await client.harnessInstallation('claude-code'),
+    await client.harnessInstallations(),
+  ]) {
+    assert.equal(status['claude-code'], true);
+    assert.equal(status.claudeCodeLoginCommand, expectedLogin);
+  }
+  for (const path of ['', '/claude-code/status']) {
+    const { body } = await request(member.token, path);
+    assert.equal(body['claude-code'], true);
+    assert.ok(!('claudeCodeLoginCommand' in body));
+  }
 });

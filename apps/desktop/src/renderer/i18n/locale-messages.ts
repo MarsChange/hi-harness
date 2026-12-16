@@ -1193,11 +1193,10 @@ export const zhCN = {
     'Codex 已安装，等待开发 Runtime 加载新版。如果没有自动切换，请重启开发 Runtime。',
   'settings.codex.lastKnownVersion': '上次检测到的版本：',
   'settings.harnessSettings.usesYourConfiguredClaudeCode':
-    '使用本机已安装的 Claude Code CLI（claude）及其账号模型与权限配置。',
+    '使用服务主机上的 Claude Code CLI（claude）及其账号、模型和权限配置。',
   'settings.harnessSettings.claudeCodeSignIn':
-    '首次对话前，请在服务主机终端运行 claude auth login 登录账号（或配置 ANTHROPIC_API_KEY），再点击「重新检查」。',
-  'settings.harnessSettings.claudeCodeInstallHint':
-    '服务主机上未检测到可用的 Claude Code CLI（claude）。请先在本机安装并完成登录，再点击「重新检查」。',
+    '如需登录，请在服务主机的终端运行以下命令，或配置 ANTHROPIC_API_KEY，然后点击「重新检测」。',
+  'settings.harnessSettings.needsSetup': '待设置',
   'settings.harnessSettings.usesYourConfiguredAntigravity':
     '使用服务主机上的 Antigravity CLI（agy），可用已有登录或 Gemini API Key。',
   'settings.harnessSettings.usesYourConfiguredGemini':
@@ -4768,11 +4767,10 @@ export const en = {
     'Codex is installed. If the development Runtime does not reload automatically, restart it to use the new version.',
   'settings.codex.lastKnownVersion': 'Last detected version:',
   'settings.harnessSettings.usesYourConfiguredClaudeCode':
-    'Uses your installed Claude Code CLI (claude), models, and permission settings.',
+    'Uses your installed Claude Code CLI (claude), account, models, and permissions on the service host.',
   'settings.harnessSettings.claudeCodeSignIn':
-    'Before the first conversation, run claude auth login on the Runtime Service host (or configure ANTHROPIC_API_KEY), then click Check again.',
-  'settings.harnessSettings.claudeCodeInstallHint':
-    'No usable Claude Code CLI (claude) was found on the service host. Install and sign in locally, then click Check again.',
+    'To sign in, run the command below on the service host or set ANTHROPIC_API_KEY, then select Check again.',
+  'settings.harnessSettings.needsSetup': 'Needs setup',
   'settings.harnessSettings.usesYourConfiguredAntigravity':
     'Uses Antigravity CLI (agy) on the Runtime host with your existing sign-in or a Gemini API key.',
   'settings.harnessSettings.usesYourConfiguredGemini':

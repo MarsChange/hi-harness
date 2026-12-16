@@ -19,7 +19,7 @@ Codex 可以复用本机已就绪的环境。Pi 驱动连接服务主机上兼�
 | OpenClaw    | 可访问的 Gateway，以及集成需要的智能体或配置档绑定。           | `packages/harness-driver-openclaw`    |
 | OpenCode    | 服务主机上的兼容 OpenCode CLI，或已配置的服务地址。            | `packages/harness-driver-opencode`    |
 | Antigravity | 已安装的 Antigravity CLI（`agy`）及已有登录或 Gemini API Key。 | `packages/harness-driver-antigravity` |
-| Claude Code | 本机已安装的 Claude Code CLI（`claude`）及已登录账号。         | `packages/harness-driver-claude-code` |
+| Claude Code | 服务主机上已有或由 Runtime 安装的 `claude` 及其登录凭据。      | `packages/harness-driver-claude-code` |
 | Gemini CLI  | 已安装的 Gemini CLI（`gemini`）及已有登录或 Gemini API Key。   | `packages/harness-driver-gemini`      |
 
 构建选择见 `distributions/public/harness.build.json`。针对实际使用的会话和运行时版本，检查当前驱动的能力响应。

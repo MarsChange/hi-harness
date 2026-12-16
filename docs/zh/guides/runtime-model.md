@@ -15,6 +15,10 @@
 
 如果托管的 Codex CLI 下载中断，请重启 Runtime，然后在执行器设置中打开 Codex 并重新下载。Runtime 会在服务主机上清理遗留的下载文件，其他正在运行的安装进程可以继续下载。
 
+首次设置时，hi harness 会检测服务主机能否用当前配置启动 Claude Code，也会检测自定义启动命令。如果没有可用的 CLI，主机管理员可以在首次设置时或**设置 → Runtime** 中点击**安装**。Runtime 会在自己的目录中安装并检测 Claude Code，不修改系统 `PATH`。
+
+Claude Code 会沿用服务主机上的登录状态和设置。如需登录，请在服务主机的终端运行 Claude Code 详情中显示的命令，再点击**重新检测**。配置就绪后，点击**设为 Runtime**。
+
 在聊天中输入 `@` 可以浏览并引用会话。如果找不到 Codex CLI 或读取会话的执行器未能启动，请在 Codex 分组中选择 **打开执行器设置** 检查安装。处理后重新打开菜单即可重试。
 
 在**设置 → Runtime** 中，点击 OpenCode 右侧的**设为 Runtime**，hi harness 会先确认连接可用再切换。打开详情可以查看版本。若 Runtime 主机上有多个版本，hi harness 会按该服务的 `PATH` 顺序优先使用第一个可用的 `opencode`，然后才尝试 `opencode2` 和托管安装。OpenCode 1.x 通过 HTTP 连接，2.x 通过 ACP 连接。

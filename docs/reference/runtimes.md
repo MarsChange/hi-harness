@@ -19,7 +19,7 @@ Driver selection makes a runtime available for configuration. Its live capabilit
 | OpenClaw    | A reachable Gateway and the agent/profile binding required by the integration. | `packages/harness-driver-openclaw`    |
 | OpenCode    | A compatible OpenCode CLI on the Runtime host or a configured endpoint.        | `packages/harness-driver-opencode`    |
 | Antigravity | Antigravity CLI (`agy`) with a CLI sign-in or Gemini API key.                  | `packages/harness-driver-antigravity` |
-| Claude Code | An installed Claude Code CLI (`claude`) and an authenticated local session.    | `packages/harness-driver-claude-code` |
+| Claude Code | A host or managed `claude` CLI and Claude Code credentials on the host.        | `packages/harness-driver-claude-code` |
 | Gemini CLI  | Gemini CLI (`gemini`) with a CLI sign-in or Gemini API key.                    | `packages/harness-driver-gemini`      |
 
 The build selection is in `distributions/public/harness.build.json`. Check the active driver’s capability response for the session and runtime version you actually use.

@@ -3,6 +3,7 @@ import { isLocalExecutableFile } from '@hi-harness/fs';
 import { homedir } from 'node:os';
 import {
   acpEntryIdentity,
+  claudeCodeLoginCommand,
   openCodeTransport,
   harnessKinds,
   installPluginPackage,
@@ -2822,7 +2823,7 @@ async function startWithProvider(
               : await installs.updateCodex(value);
           if (changed) await nativeRuntime?.runtimes.invalidateManagedEntry('codex');
         },
-        async status(requestedKind) {
+        async status(requestedKind, canManage) {
           const kinds = requestedKind
             ? harnessKinds.filter((kind) => kind === requestedKind)
             : harnessKinds;
@@ -2841,6 +2842,8 @@ async function startWithProvider(
               else if (requestedKind && (!entry || entry.unsupportedOpenCode))
                 await nativeRuntime?.runtimes.invalidateManagedEntry(kind);
               status[kind] = Boolean(entry && !entry.unsupportedOpenCode);
+              if (kind === 'claude-code' && entry && canManage)
+                status.claudeCodeLoginCommand = claudeCodeLoginCommand(entry);
               if (kind === 'opencode' && entry?.version && !entry.unsupportedOpenCode) {
                 status.openCodeVersion = entry.version;
                 if (openCodeTransport(entry.version) === 'acp')
@@ -2854,15 +2857,20 @@ async function startWithProvider(
         },
         async install(kind) {
           const before = kind === 'codex' ? await installs.discover(kind) : undefined;
-          const { version, command } = await installs.install(kind);
-          if (
+          const entry = await installs.install(kind);
+          if (kind === 'claude-code')
+            await nativeRuntime?.runtimes.invalidateManagedEntry(
+              kind,
+              await acpEntryIdentity(entry),
+            );
+          else if (
             kind === 'antigravity' ||
             kind === 'gemini' ||
             kind === 'dsh' ||
-            (kind === 'codex' && before?.command !== command)
+            (kind === 'codex' && before?.command !== entry.command)
           )
             await nativeRuntime?.runtimes.invalidateManagedEntry(kind);
-          return { version };
+          return { version: entry.version };
         },
         async connect(context, kind) {
           if (context.principalId !== context.scope.accountId)

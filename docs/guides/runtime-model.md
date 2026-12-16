@@ -15,6 +15,10 @@ A runtime executes the agent and its tools. A model supplies its responses. Both
 
 If a managed Codex CLI download is interrupted, restart the Runtime and open Codex in Harnesses to download it again. The Runtime cleans up abandoned downloads on the service host. Another running installer can finish its download.
 
+During initial setup, hi harness checks whether the Claude Code profile can start on the Runtime host, including profiles with a custom command. If no working CLI is available, a host administrator can select **Install** during setup or in **Settings → Runtime**. The Runtime installs and checks a private copy without changing the system `PATH`.
+
+Claude Code uses the host’s existing sign-in and settings. If you need to sign in, run the command shown in the Claude Code details on the Runtime host, then select **Check again**. Choose **Set as runtime** when the profile is ready.
+
 In chat, type `@` to browse conversations from a reference source. If the Codex CLI is missing or its reader cannot start, select **Open runtime settings** in the Codex group to check the installation. After correcting the problem, reopen the menu to try again.
 
 In **Settings → Runtime**, select **Set as runtime** next to OpenCode. hi harness checks the connection before switching. Open the row for version details. If the Runtime host has several installations, hi harness tries the first working `opencode` on its `PATH` before `opencode2` or a managed installation. OpenCode 1.x uses HTTP and 2.x uses ACP.

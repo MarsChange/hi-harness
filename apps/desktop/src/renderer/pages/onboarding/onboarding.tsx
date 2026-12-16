@@ -93,22 +93,27 @@ type AgentScan = {
   detectionDone: boolean;
   codexDone: boolean;
 };
+// The selection catalog includes default profiles even when the CLI is missing.
+// Probe these profiles directly so a working custom command also remains selectable.
+function needsProfileProbe(kind: RuntimeKind) {
+  return kind === 'dsh' || kind === 'claude-code';
+}
+
 export function scanSelectionProfiles(
   readProfiles: typeof client.profiles = (...args) => client.profiles(...args),
 ): { kind: RuntimeKind; read: ReturnType<typeof client.profiles> }[] {
   const allProfiles = readProfiles(undefined, 'selection');
   return runtimeKinds.map((kind) => ({
     kind,
-    read:
-      kind === 'dsh'
-        ? readProfiles(kind).then((items) => items.filter((item) => item.kind === kind))
-        : allProfiles.then(
-            (items) => items.filter((item) => item.kind === kind),
-            () =>
-              readProfiles(kind, 'selection').then((items) =>
-                items.filter((item) => item.kind === kind),
-              ),
-          ),
+    read: needsProfileProbe(kind)
+      ? readProfiles(kind).then((items) => items.filter((item) => item.kind === kind))
+      : allProfiles.then(
+          (items) => items.filter((item) => item.kind === kind),
+          () =>
+            readProfiles(kind, 'selection').then((items) =>
+              items.filter((item) => item.kind === kind),
+            ),
+        ),
   }));
 }
 
@@ -191,14 +196,15 @@ export function OnboardingGate({
   const scan = useRef<AgentScan>(undefined);
   const [revision, setRevision] = useState(0);
   const key = onboardingKey(session);
+  const [stage, setStage] = useState(() => readOnboarding(localStorage, key));
   useEffect(() => {
+    if (!stage || !Object.hasOwn(setupSteps, stage)) return;
     void prefetchOnboardingConnections().pending.catch(() => {});
     scan.current ??= beginAgentScan(
       JSON.stringify([desktopIdentity(), 0, 0]),
       Boolean(desktopCodexBridge()),
     );
-  }, [key]);
-  const [stage, setStage] = useState(() => readOnboarding(localStorage, key));
+  }, [key, stage]);
   useLaunchContent(stage === 'welcome');
   useScreenView(stage && Object.hasOwn(setupSteps, stage) ? 'onboarding_' + stage : undefined);
   const [lastSelection, setLastSelection] = useState<string>();
@@ -502,8 +508,7 @@ function AgentSelection({
       !checkingKind(item.kind) &&
       (item.kind === 'antigravity' ||
         item.kind === 'gemini' ||
-        item.kind === 'claude-code' ||
-        item.kind === 'dsh' ||
+        needsProfileProbe(item.kind) ||
         !isInstallableHarnessKind(item.kind) ||
         (item.kind === 'opencode' && installed.unsupportedOpenCode) ||
         installed[item.kind] !== false) &&
@@ -787,8 +792,8 @@ function AgentSelection({
                 : ready.filter((item) => item.kind === kind);
             const progress = setup.active[kind];
             const managed = kind === 'openclaw' || kind === 'opencode';
-            const supportsSetup = isInstallableHarnessKind(kind) && kind !== 'claude-code';
-            const installedCli = isInstallableHarnessKind(kind) ? installed[kind] : undefined;
+            const supportsSetup = isInstallableHarnessKind(kind);
+            const installedCli = supportsSetup ? installed[kind] : undefined;
             const incompatible =
               kind === 'opencode' && installedCli === false
                 ? installed.unsupportedOpenCode
@@ -802,8 +807,7 @@ function AgentSelection({
               : statusUnverified
                 ? 'settings.onboarding.unverified'
                 : (nativeCodex && codex?.state === 'missing') ||
-                    ((managed || kind === 'dsh' || kind === 'claude-code') &&
-                      installedCli === false)
+                    ((managed || needsProfileProbe(kind)) && installedCli === false)
                   ? 'settings.onboarding.notInstalled'
                   : profiles.some((item) => item.kind === kind) ||
                       (nativeCodex && codex?.state === 'failed')
@@ -817,7 +821,7 @@ function AgentSelection({
                 !item &&
                 installedCli !== undefined &&
                 (installedCli || installed.canManage) &&
-                (kind !== 'dsh' || !installedCli);
+                (!needsProfileProbe(kind) || !installedCli);
               const showInstallActionOnly =
                 showSetupAction && installedCli === false && !checking && !statusUnverified;
               const applyingLocal = activeCodex?.state === 'login' && codexAction === 'local';

@@ -115,20 +115,14 @@ export async function routeRuntime(
     const service = services.harnessInstallations;
     const kind = parts[2];
     const bearer = request.headers.authorization?.slice(7) ?? '';
-    if (parts.length === 2 && request.method === 'GET') {
-      send({ ...(await service.status()), canManage: await service.canManage(context, bearer) });
-      return true;
-    }
+    const statusKind = isInstallableHarnessKind(kind) ? kind : undefined;
     if (
-      parts.length === 4 &&
-      parts[3] === 'status' &&
       request.method === 'GET' &&
-      isInstallableHarnessKind(kind)
+      (parts.length === 2 || (parts.length === 4 && parts[3] === 'status' && statusKind))
     ) {
-      send({
-        ...(await service.status(kind)),
-        canManage: await service.canManage(context, bearer),
-      });
+      const canManage = await service.canManage(context, bearer);
+      const status = await service.status(statusKind, canManage);
+      send({ ...status, canManage });
       return true;
     }
     if (
