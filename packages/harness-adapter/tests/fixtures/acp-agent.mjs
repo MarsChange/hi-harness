@@ -318,7 +318,17 @@ for await (const line of createInterface({ input: process.stdin })) {
       send({ id, result: { stopReason: 'end_turn' } });
       continue;
     }
-    if (input === 'lost-response') {
+    if (input === 'partial-disconnect' || input === 'partial-lost-response') {
+      update(sessionId, {
+        sessionUpdate: 'agent_message_chunk',
+        content: { type: 'text', text: 'Partial reply' },
+      });
+      if (input === 'partial-disconnect') {
+        await new Promise((resolve) => process.stdout.end(resolve));
+        process.exit(0);
+      }
+    }
+    if (input === 'lost-response' || input === 'partial-lost-response') {
       send({ id, error: { code: -32603, message: 'Lost response' } });
       continue;
     }

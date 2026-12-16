@@ -7,6 +7,7 @@ import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createDriver } from '@hi-harness/harness-driver-opencode/build';
+import { closeAfterPartialReply } from '../../../tests/support/acp-prompt-recovery.mjs';
 
 test('OpenCode archive reads are scoped, paginated newest first and reconcile only the matching terminal turn', async (t) => {
   const directory = await mkdtemp(join(tmpdir(), 'hh-opencode-archive-'));
@@ -255,7 +256,7 @@ test('ACP delivers only owned child events, records turn usage and honors ask an
   assert.match((await pending.result).text, / never$/);
 });
 
-async function openReceiptFixture(t) {
+async function openReceiptFixture(t, timeoutMs) {
   const directory = await mkdtemp(join(tmpdir(), 'hh-opencode-receipt-'));
   const nativeId = 'ses_fixture';
   const command = fileURLToPath(new URL('./fixtures/history-api.mjs', import.meta.url));
@@ -264,6 +265,7 @@ async function openReceiptFixture(t) {
     directory,
     command: process.execPath,
     commandArgs: [command],
+    timeoutMs,
   });
   const h = new Harness(driver);
   t.after(async () => {
@@ -312,6 +314,59 @@ for (const persisted of [true, false]) {
     },
   );
 }
+
+for (const failure of ['disconnect', 'timeout']) {
+  test('OpenCode checks history after partial output and ' + failure, async (t) => {
+    const { driver, nativeId, opts, prompts } = await openReceiptFixture(t, 1000);
+    await closeAfterPartialReply(driver, nativeId, failure);
+    await driver.resume(nativeId, { ...opts, tools: [] });
+    for (const expected of [true, false]) {
+      assert.equal((await driver.run(nativeId, 'cache-write')).status, 'completed');
+      const blocks = (await prompts()).at(-1);
+      assert.equal(
+        blocks.some((b) => b.text.includes(opts.systemPrompt)),
+        expected,
+      );
+    }
+  });
+}
+
+test('OpenCode retries an unconfirmed instruction withdrawal when history is unavailable', async (t) => {
+  const { driver, nativeId, parent, send, save, prompts } = await openReceiptFixture(t);
+  assert.equal((await send(parent)).length, 1);
+  await driver.setSystemPrompt(nativeId, '');
+  await closeAfterPartialReply(driver, nativeId, 'disconnect');
+  await save('ses_other');
+  await driver.resume(nativeId, { systemPrompt: '', tools: [] });
+  for (const expected of [true, false]) {
+    assert.equal((await driver.run(nativeId, 'cache-write')).status, 'completed');
+    const blocks = (await prompts()).at(-1);
+    assert.equal(
+      blocks.some((b) => b.text.includes('no longer apply')),
+      expected,
+    );
+  }
+});
+
+test('OpenCode checks the fork history when a partial reply has no terminal receipt', async (t) => {
+  const { h, parent, nativeId, opts, save, send, prompts, messages } = await openReceiptFixture(t);
+  const lost = await h.run(parent.id, 'partial-lost-response');
+  assert.equal(lost.status, 'unknown');
+  assert.equal(lost.text, 'Partial reply');
+  await save('ses_fork_1');
+  const branch = await h.forkConversation(nativeId, opts);
+  const [first] = await prompts();
+  assert.deepEqual(await send(branch), [first[1]]);
+  assert.deepEqual(await send(branch), []);
+  messages.push({
+    id: 'user',
+    type: 'user',
+    text: first.map((b) => b.text).join('\n'),
+    time: { created: 1 },
+  });
+  await save('ses_fork_2');
+  assert.deepEqual(await send(await h.forkConversation(nativeId, opts)), []);
+});
 
 test('OpenCode confirms the exact lost turn, forks delivered instructions and invalidates them on compaction', async (t) => {
   const { h, nativeId, opts, parent, save, messages, prompts, send } = await openReceiptFixture(t);

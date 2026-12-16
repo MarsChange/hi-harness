@@ -14,7 +14,9 @@ Use the adapter when your application needs an agent runtime directly. Use the c
 
 ## Runtime instructions in OpenCode 2.x and DeepSeek Harness
 
-These ACP drivers send `systemPrompt` as part of a native user message. A confirmed delivery carries over to later turns and OpenCode forks. When a driver restarts, it checks the selected session’s history and resends the instructions if it cannot verify delivery. After detecting successful context compaction, the driver sends the current instructions with the next prompt.
+These ACP drivers send `systemPrompt` as part of a native user message. A confirmed delivery carries over to later turns and OpenCode forks. After detecting successful context compaction, the driver sends the current instructions with the next prompt.
+
+If a turn ends with `unknown`, a partial reply alone cannot confirm that the CLI saved the instructions. When resuming after a restart or an uncertain delivery, the driver checks the native session’s history. OpenCode checks the fork’s own history if the parent’s delivery is uncertain. If the driver cannot verify delivery, it includes the instructions with the next prompt without replaying the interrupted turn.
 
 Call `setSessionSystemPrompt` between turns to replace the instructions. Passing an empty string withdraws the previous instructions on the next turn if no extension supplies instructions. Earlier messages remain in the native history.
 

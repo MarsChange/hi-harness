@@ -7,10 +7,11 @@ import { fileURLToPath } from 'node:url';
 import test from 'node:test';
 import { zstdCompressSync } from 'node:zlib';
 import { createHarness } from '@hi-harness/harness-adapter';
+import { createDriver } from '@hi-harness/harness-driver-dsh/build';
+import { closeAfterPartialReply } from '../../../tests/support/acp-prompt-recovery.mjs';
 
-async function openDsh(t) {
-  const home = await mkdtemp(join(tmpdir(), 'dsh-history-'));
-  const sdk = createHarness('dsh', {
+function fixtureOptions(home) {
+  return {
     cwd: home,
     command: process.execPath,
     commandArgs: [
@@ -19,7 +20,12 @@ async function openDsh(t) {
       join(home, 'prompts.jsonl'),
     ],
     env: { ...process.env, DSH_HOME: home, ACP_FIXTURE_UNTITLED: '1' },
-  });
+  };
+}
+
+async function openDsh(t) {
+  const home = await mkdtemp(join(tmpdir(), 'dsh-history-'));
+  const sdk = createHarness('dsh', fixtureOptions(home));
   t.after(async () => {
     await sdk.dispose();
     await rm(home, { recursive: true, force: true });
@@ -283,6 +289,33 @@ test('DSH caches nativeId -> cwd from listings and skips oversized non-dialogue 
     .filter((m) => m === 'session/list').length;
   assert.equal(listCallsAfter, listCallsBefore);
 });
+
+for (const failure of ['disconnect', 'timeout']) {
+  test('DSH checks history after partial output and ' + failure, async (t) => {
+    const home = await mkdtemp(join(tmpdir(), 'dsh-recovery-'));
+    const driver = createDriver({ ...fixtureOptions(home), timeoutMs: 1000 });
+    t.after(async () => {
+      await driver.dispose();
+      await rm(home, { recursive: true, force: true });
+    });
+    const dir = join(home, 'sessions', '--projects-archive--', archivedId);
+    await mkdir(dir, { recursive: true });
+    await writeFile(join(dir, 'session.v4.jsonl.zstd'), zstdCompressSync(jsonl(header(4))));
+    const opts = { cwd: header(4).cwd, systemPrompt: 'Original', tools: [] };
+    await driver.resume(archivedId, opts);
+    await closeAfterPartialReply(driver, archivedId, failure);
+    await driver.resume(archivedId, opts);
+    for (const expected of [true, false]) {
+      assert.equal((await driver.run(archivedId, 'inspect-selection')).status, 'completed');
+      const wire = await readFile(join(home, 'prompts.jsonl'), 'utf8');
+      const blocks = JSON.parse(wire.trim().split('\n').at(-1));
+      assert.equal(
+        blocks.some((b) => b.text.includes(opts.systemPrompt)),
+        expected,
+      );
+    }
+  });
+}
 
 test('DSH checks the latest instruction block and follows appended compaction records', async (t) => {
   const { sdk, home, dir } = await archiveFixture(t);

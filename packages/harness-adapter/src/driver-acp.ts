@@ -966,6 +966,18 @@ export class AcpDriver implements DriverPort {
       session.tools?.setTurn();
       void turn.cancel().catch(() => turn.observation.abort());
     };
+    const outcome = (status: RunResult['status'], failureReason?: RunFailureReason): RunResult => {
+      // Streaming output proves receipt, but an interrupted write may be missing
+      // from native history. Leave unknown turns pending for reconciliation or resume.
+      if (status !== 'unknown' && turn.received)
+        confirmInstructions(session.instructions.receipt, turn.id);
+      return {
+        nativeId: turn.id,
+        text: turn.output.join(''),
+        status,
+        ...(failureReason && { failureReason }),
+      };
+    };
     signal?.addEventListener('abort', abort, { once: true });
     try {
       const observationEnded = new Promise<void>((resolve) => {
@@ -991,13 +1003,7 @@ export class AcpDriver implements DriverPort {
       this.pendingPrompts.add(id);
       execution?.admitted(turn.id);
       const response = await Promise.race([result, observationEnded]);
-      if (!response)
-        return {
-          nativeId: turn.id,
-          text: turn.output.join(''),
-          status: 'unknown',
-          failureReason: 'runtime_timeout',
-        };
+      if (!response) return outcome('unknown', 'runtime_timeout');
       const { stopReason, usage } = response;
       if (usage || ['end_turn', 'max_tokens', 'max_turn_requests', 'refusal'].includes(stopReason))
         turn.received = true;
@@ -1006,31 +1012,24 @@ export class AcpDriver implements DriverPort {
           type: 'usage.updated',
           usage: this.turnUsage(usage),
         });
-      const text = turn.output.join('');
-      if (stopReason === 'cancelled') return { nativeId: turn.id, text, status: 'cancelled' };
+      if (stopReason === 'cancelled') return outcome('cancelled');
       execution?.started(turn.id);
-      if (stopReason === 'end_turn') return { nativeId: turn.id, text, status: 'completed' };
-      return { nativeId: turn.id, text, status: 'failed', failureReason: 'runtime_rejected' };
+      if (stopReason === 'end_turn') return outcome('completed');
+      return outcome('failed', 'runtime_rejected');
     } catch (error) {
-      const text = turn.output.join('');
-      if (error instanceof RequestError && error.code === -32800)
-        return { nativeId: turn.id, text, status: 'cancelled' };
       if (error instanceof RequestError) {
+        if (error.code === -32800) return outcome('cancelled');
         const failureReason = this.requestFailureReason(error.code, error.data);
-        if (failureReason) return { nativeId: turn.id, text, status: 'failed', failureReason };
+        if (failureReason) return outcome('failed', failureReason);
       }
-      // No durable ACP turn receipt. A disconnected/rejected prompt may already have run.
-      return {
-        nativeId: turn.id,
-        text,
-        status: 'unknown',
-        failureReason: connection.signal.aborted ? 'runtime_connection_lost' : 'runtime_failed',
-      };
+      return outcome(
+        'unknown',
+        connection.signal.aborted ? 'runtime_connection_lost' : 'runtime_failed',
+      );
     } finally {
       signal?.removeEventListener('abort', abort);
       turn.observation.signal.onabort = null;
       session.tools?.setTurn();
-      if (turn.received) confirmInstructions(session.instructions.receipt, turn.id);
       try {
         const compacted = await session.checkCompaction?.();
         if (compacted) this.compacted(session, compacted);
