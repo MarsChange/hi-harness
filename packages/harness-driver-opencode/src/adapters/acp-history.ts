@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { recordedInstructions } from '@hi-harness/harness-adapter/driver-acp';
 import { WorkspaceError, type RunResult } from '@hi-harness/harness-adapter/driver';
 import type { OpenCodeAcpOptions } from '../contract.js';
 import {
@@ -44,6 +45,31 @@ function visibleInput(text: string, id: string): string {
 
 function turnId(row: Message) {
   return row.type === 'user' ? turnPrefix.exec(row.text)?.[1] : undefined;
+}
+
+// Only inspect the selected native session on a cold bind. A completed checkpoint
+// replaces the earlier context, even though the archive still contains those rows.
+export async function restoredInstructions(options: OpenCodeAcpOptions, id: string) {
+  try {
+    const deadline = Date.now() + (options.timeoutMs ?? 15_000);
+    for await (const { row } of nativeMessages(options, id, 'desc', {
+      token: null,
+      skip: 0,
+      size: 32,
+    })) {
+      if (row.type === 'compaction' && row.status === 'completed') return;
+      const runId = turnId(row);
+      if (runId) {
+        const text = row.text.slice(receiptHeader(runId).length).replace(/^\n/, '');
+        const parsed = recordedInstructions(text);
+        if (parsed) return parsed.hash;
+      }
+      if (Date.now() >= deadline) return;
+    }
+  } catch (error) {
+    if (!(error instanceof WorkspaceError)) throw error;
+    // Native history is optional. Re-send if it cannot prove delivery.
+  }
 }
 
 function visibleMessage(row: Message, nativeRunId?: string) {

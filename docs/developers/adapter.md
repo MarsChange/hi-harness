@@ -12,6 +12,12 @@ Use the adapter when your application needs an agent runtime directly. Use the c
 | `run`                                   | Session ID, input text and optional run options.                               | A `RunResult`. Handle `completed`, `failed`, `cancelled` and `unknown`.                     |
 | `getSession`, `closeSession`, `dispose` | The session or harness owned by the caller.                                    | Inspect an uncertain outcome before closing the session. Release the harness when finished. |
 
+## Runtime instructions in OpenCode 2.x and DeepSeek Harness
+
+These ACP drivers send `systemPrompt` as part of a native user message. A confirmed delivery carries over to later turns and OpenCode forks. When a driver restarts, it checks the selected session’s history and resends the instructions if it cannot verify delivery. After detecting successful context compaction, the driver sends the current instructions with the next prompt.
+
+Call `setSessionSystemPrompt` between turns to replace the instructions. Passing an empty string withdraws the previous instructions on the next turn if no extension supplies instructions. Earlier messages remain in the native history.
+
 ## Continue an OpenCode 1.x side chat
 
 After closing the current binding, call `continueConversation(nativeId, { purpose: 'sidechat', model: { provider, id } })` with the same working directory, tools, instructions and extensions. The driver checks those settings against the original session and sends the selected model on the next message.

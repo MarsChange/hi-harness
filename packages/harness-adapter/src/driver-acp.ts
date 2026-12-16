@@ -19,6 +19,7 @@ import {
   type LoadSessionResponse,
   type SessionConfigOption,
   type SessionInfo,
+  type SessionUpdate,
 } from '@agentclientprotocol/sdk/unstable';
 import type {
   CapabilityContext,
@@ -34,10 +35,16 @@ import type {
   Snapshot,
 } from './api.js';
 import { serveAcpTools } from './driver-acp-tools.js';
+import {
+  AcpInstructions,
+  confirmInstructions,
+  type InstructionReceipt,
+} from './driver-acp-instructions.js';
 import { AcpTurn } from './driver-acp-turn.js';
 import { ModelSwitchBusyError, modelSelectionSchema } from './models.js';
 
-export type { ContentBlock as AcpContentBlock };
+export { recordedInstructions } from './driver-acp-instructions.js';
+export type { ContentBlock as AcpContentBlock, SessionUpdate as AcpSessionUpdate };
 export type AcpTurnUsage = NonNullable<PromptResponse['usage']>;
 
 export { fetchGeminiApiModels } from './gemini-models.js';
@@ -90,7 +97,9 @@ interface AcpProcess {
 
 interface NativeSession {
   process: AcpProcess;
-  instructions: string;
+  instructions: AcpInstructions;
+  compactionId?: string;
+  checkCompaction?: () => Promise<string | undefined>;
   tools?: Awaited<ReturnType<typeof serveAcpTools>>;
   configOptions?: readonly SessionConfigOption[];
   defaultSelection?: ModelSelection;
@@ -100,7 +109,8 @@ interface NativeSession {
 }
 
 const instructionConstraint =
-  'Instructions are delivered as a separate text block in each user prompt.';
+  'Instructions are sent as text on first use, after changes or compaction, or when delivery cannot be verified. Replacing or clearing them does not erase earlier messages.';
+const maxClosedReceipts = 128;
 
 type SelectConfig = Extract<SessionConfigOption, { type: 'select' }>;
 
@@ -178,6 +188,7 @@ export class AcpDriver implements DriverPort {
   protected readonly modelSpecificEfforts: boolean = false;
   // A null entry reserves the ID until native setup or its cleanup has finished.
   private readonly sessions = new Map<string, NativeSession | null>();
+  private readonly closedReceipts = new Map<string, InstructionReceipt>();
   private readonly pendingPrompts = new Set<string>();
   private readonly timeoutMs: number;
   private native?: AcpProcess;
@@ -210,6 +221,25 @@ export class AcpDriver implements DriverPort {
     return (this.native = this.startProcess());
   }
 
+  protected completedCompaction(update: SessionUpdate): string | undefined {
+    if (update.sessionUpdate === 'compaction_update' && update.status === 'completed')
+      return update.compactionId;
+  }
+
+  private compacted(session: NativeSession, id: string) {
+    if (session.compactionId === id) return;
+    session.compactionId = id;
+    session.instructions.compact();
+    session.turn?.compacted();
+  }
+
+  protected confirmInstructions(id: string, runId: string) {
+    confirmInstructions(
+      this.sessions.get(id)?.instructions.receipt ?? this.closedReceipts.get(id),
+      runId,
+    );
+  }
+
   private startProcess() {
     if (this.disposed) throw new Error('Driver disposed');
     const child = spawn(
@@ -229,7 +259,11 @@ export class AcpDriver implements DriverPort {
     };
     const app = new ClientApp()
       .onNotification('session/update', ({ params }) => {
-        activeTurn(params.sessionId)?.update(params.update);
+        const session = this.sessions.get(params.sessionId);
+        if (!session || session.process.connection !== connection) return;
+        const compaction = this.completedCompaction(params.update);
+        if (compaction) this.compacted(session, compaction);
+        session.turn?.update(params.update);
       })
       .onRequest('session/request_permission', ({ requestId, params, signal }) => {
         const turn = activeTurn(params.sessionId);
@@ -259,7 +293,10 @@ export class AcpDriver implements DriverPort {
         'initialize',
         {
           protocolVersion: PROTOCOL_VERSION,
-          clientCapabilities: this.clientCapabilities,
+          clientCapabilities: {
+            ...this.clientCapabilities,
+            session: { ...this.clientCapabilities.session, compaction: {} },
+          },
           clientInfo: { name: 'hi-harness', version: '1' },
         },
         this.deadline(),
@@ -536,9 +573,7 @@ export class AcpDriver implements DriverPort {
     content: ContentBlock[],
     _userText?: string,
   ): ContentBlock[] {
-    return instructions
-      ? [{ type: 'text', text: 'Runtime instructions:\n' + instructions + '\n\n' }, ...content]
-      : content;
+    return instructions ? [{ type: 'text', text: instructions }, ...content] : content;
   }
   protected turnUsage(usage: AcpTurnUsage) {
     return {
@@ -644,17 +679,32 @@ export class AcpDriver implements DriverPort {
     delete session.modelSelectionUnconfirmed;
   }
 
+  protected instructionHistory(
+    _id: string,
+    _cwd: string,
+  ):
+    | {
+        restore(): Promise<string | undefined>;
+        checkCompaction?(): Promise<string | undefined>;
+      }
+    | undefined {
+    return undefined;
+  }
+
   private async bindSession(
     native: AcpProcess,
     id: string,
     snapshot: Snapshot,
     options: readonly SessionConfigOption[] | null | undefined,
     tools?: NativeSession['tools'],
+    prior?: InstructionReceipt,
   ) {
     const defaultSelection = defaultSelectionFromOptions(options);
+    const history = this.instructionHistory(id, snapshot.cwd ?? this.options.cwd);
     const session: NativeSession = {
       process: native,
-      instructions: snapshot.systemPrompt,
+      instructions: new AcpInstructions(snapshot.systemPrompt, prior),
+      ...(history?.checkCompaction && { checkCompaction: history.checkCompaction }),
       ...(snapshot.permission && { permission: snapshot.permission }),
       ...(tools ? { tools } : {}),
       ...(options ? { configOptions: options } : {}),
@@ -662,14 +712,19 @@ export class AcpDriver implements DriverPort {
     };
     try {
       if (snapshot.model) await this.updateModelSelection(id, session, snapshot.model);
+      // A lost reply can leave a newer revision in native history than in the cache.
+      if (prior && (!prior.delivered || prior.pending)) {
+        const hash = await history?.restore();
+        if (hash) {
+          prior.delivered = hash;
+          if (prior.pending?.hash === hash) delete prior.pending;
+        } else delete prior.delivered;
+      }
     } catch (error) {
       try {
         await this.closeNativeSession(native, id);
       } catch (closeError) {
-        throw new AggregateError(
-          [error, closeError],
-          'ACP model selection and session close failed',
-        );
+        throw new AggregateError([error, closeError], 'ACP session setup and close failed');
       } finally {
         this.sessions.delete(id);
       }
@@ -683,6 +738,7 @@ export class AcpDriver implements DriverPort {
       }
       signal.addEventListener('abort', tools.close, { once: true });
     }
+    this.closedReceipts.delete(id);
     this.sessions.set(id, session);
   }
 
@@ -712,6 +768,10 @@ export class AcpDriver implements DriverPort {
       throw new Error('ACP session fork unavailable');
     const tools = await this.mountTools(native, snapshot);
     try {
+      // The parent may have started a prompt while we were mounting tools.
+      this.requireSettledPrompt(id);
+      const parent = this.sessions.get(id)?.instructions.receipt ?? this.closedReceipts.get(id);
+      const delivered = parent?.pending ? undefined : parent?.delivered;
       const result = await native.connection.agent.request<ForkSessionResponse, ForkSessionRequest>(
         'session/fork',
         {
@@ -724,7 +784,17 @@ export class AcpDriver implements DriverPort {
       if (!result.sessionId || result.sessionId === id)
         throw new Error('Invalid ACP fork identity');
       this.reserveSession(result.sessionId);
-      await this.bindSession(native, result.sessionId, snapshot, result.configOptions, tools);
+      // Read the child's copy if the parent changed or a prompt lost its acknowledgement.
+      const inherited =
+        delivered && delivered === parent?.delivered && !parent.pending ? { delivered } : {};
+      await this.bindSession(
+        native,
+        result.sessionId,
+        snapshot,
+        result.configOptions,
+        tools,
+        inherited,
+      );
       return result.sessionId;
     } catch (error) {
       tools?.close();
@@ -755,7 +825,14 @@ export class AcpDriver implements DriverPort {
         },
         this.deadline(),
       );
-      await this.bindSession(native, id, snapshot, result?.configOptions, tools);
+      await this.bindSession(
+        native,
+        id,
+        snapshot,
+        result?.configOptions,
+        tools,
+        this.closedReceipts.get(id) ?? {},
+      );
     } catch (error) {
       tools?.close();
       this.sessions.delete(id);
@@ -770,7 +847,8 @@ export class AcpDriver implements DriverPort {
   }
 
   private requireSettledPrompt(id: string) {
-    if (this.pendingPrompts.has(id)) throw new Error('ACP session has a pending prompt');
+    if (this.pendingPrompts.has(id) || this.sessions.get(id)?.turn)
+      throw new Error('ACP session has a pending prompt');
   }
 
   async prepareRun(id: string) {
@@ -781,7 +859,9 @@ export class AcpDriver implements DriverPort {
   }
 
   async setSystemPrompt(id: string, instructions: string) {
-    this.session(id).instructions = instructions;
+    const session = this.session(id);
+    this.requireSettledPrompt(id);
+    session.instructions.set(instructions);
   }
 
   async setModel(id: string, model?: ModelSelection) {
@@ -840,7 +920,7 @@ export class AcpDriver implements DriverPort {
     const session = this.session(id);
     const { connection } = session.process;
     this.requireSettledPrompt(id);
-    if (session.turn || connection.signal.aborted) throw new Error('ACP session unavailable');
+    if (connection.signal.aborted) throw new Error('ACP session unavailable');
     if (session.modelSelectionUnconfirmed) throw new Error('ACP session configuration unconfirmed');
     signal?.throwIfAborted();
     const turn = new AcpTurn(
@@ -892,6 +972,7 @@ export class AcpDriver implements DriverPort {
         turn.observation.signal.onabort = () => resolve();
       });
       // ACP updates identify only the session. Reserve it until the peer actually replies.
+      const instructions = session.instructions.begin(turn.id);
       const result = connection.agent
         .request(
           'session/prompt',
@@ -899,7 +980,7 @@ export class AcpDriver implements DriverPort {
             sessionId: id,
             prompt: this.promptBlocks(
               turn.id,
-              session.instructions,
+              instructions,
               contentBlocks,
               execution?.historyUserText,
             ),
@@ -918,6 +999,8 @@ export class AcpDriver implements DriverPort {
           failureReason: 'runtime_timeout',
         };
       const { stopReason, usage } = response;
+      if (usage || ['end_turn', 'max_tokens', 'max_turn_requests', 'refusal'].includes(stopReason))
+        turn.received = true;
       if (usage)
         execution?.emit({
           type: 'usage.updated',
@@ -947,8 +1030,14 @@ export class AcpDriver implements DriverPort {
       signal?.removeEventListener('abort', abort);
       turn.observation.signal.onabort = null;
       session.tools?.setTurn();
-      turn.finish();
-      delete session.turn;
+      if (turn.received) confirmInstructions(session.instructions.receipt, turn.id);
+      try {
+        const compacted = await session.checkCompaction?.();
+        if (compacted) this.compacted(session, compacted);
+      } finally {
+        turn.finish();
+        delete session.turn;
+      }
     }
   }
 
@@ -967,6 +1056,13 @@ export class AcpDriver implements DriverPort {
       session.process.connection.signal.removeEventListener('abort', session.tools.close);
       session.tools.close();
     }
+    // The native archive outlives the ACP process. Cache only digests and an unresolved run ID.
+    const receipt = session.instructions.receipt;
+    if (!this.ephemeral.has(id) && (receipt.delivered || receipt.pending)) {
+      this.closedReceipts.set(id, receipt);
+      if (this.closedReceipts.size > maxClosedReceipts)
+        this.closedReceipts.delete(this.closedReceipts.keys().next().value!);
+    }
     this.sessions.delete(id);
   }
 
@@ -982,6 +1078,7 @@ export class AcpDriver implements DriverPort {
       this.ephemeral.clear();
       await Promise.all([...this.processes].map((native) => native.stop()));
       this.sessions.clear();
+      this.closedReceipts.clear();
     }
   }
 }

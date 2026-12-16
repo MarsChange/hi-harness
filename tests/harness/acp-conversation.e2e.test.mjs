@@ -154,6 +154,13 @@ for (const [kind, name] of [['dsh', 'deepseek-harness-acp']]) {
       },
       { timeout: 12000, interval: 60 },
     );
+    const turns = (await readFile(wire, 'utf8'))
+      .trim()
+      .split('\n')
+      .map((line) => JSON.parse(line));
+    assert.ok(turns.length >= 2);
+    for (const blocks of turns.slice(1))
+      assert.ok(!blocks.some((block) => block.text?.startsWith('Runtime instructions:\n')));
   });
 
   async function replyScenario(t, sessions) {

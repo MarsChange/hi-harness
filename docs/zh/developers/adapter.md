@@ -12,6 +12,12 @@
 | `run`                                   | 会话 ID、输入文本和可选执行参数。          | 返回 `RunResult`，处理 `completed`、`failed`、`cancelled` 和 `unknown`。 |
 | `getSession`、`closeSession`、`dispose` | 调用方持有的会话或实例。                   | 结果不确定时先查询会话，使用完毕后释放实例。                             |
 
+## OpenCode 2.x 和 DeepSeek Harness 的运行时指令
+
+这两个 ACP 驱动会将 `systemPrompt` 随原生用户消息发送。确认投递后，后续回合和 OpenCode 分支会沿用这份指令。驱动重启后会核对选中会话的原生历史，无法确认时会补发。检测到上下文压缩成功后，驱动会在下一轮请求中重新发送当前指令。
+
+在两轮之间调用 `setSessionSystemPrompt` 可以替换指令。如果扩展没有提供指令，传入空字符串会在下一轮通知模型停用旧指令。原生历史仍保留之前的消息。
+
 ## 在 OpenCode 1.x 旁聊中切换模型
 
 关闭当前绑定后，使用相同的工作目录、工具、指令和扩展调用 `continueConversation(nativeId, { purpose: 'sidechat', model: { provider, id } })`。驱动会按原生会话的初始配置校验这些设置，并在下一条消息中使用所选模型。
