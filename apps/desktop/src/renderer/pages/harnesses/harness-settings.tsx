@@ -655,9 +655,9 @@ export function HarnessSettingsPanel({
     setProfiles((previous) => ({ ...previous, [kind]: undefined }));
     setProfileErrors((previous) => ({ ...previous, [kind]: false }));
     try {
-      // A background refresh of cached installations must finish before the scoped update.
+      // A background refresh of cached installations must settle before the scoped update.
       if (local.pending) {
-        await local.pending;
+        await local.pending.catch(() => undefined);
         if (!current()) return;
       }
       const discovery = client.harnessInstallation(kind);

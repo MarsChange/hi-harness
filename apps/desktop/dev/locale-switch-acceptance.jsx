@@ -279,6 +279,7 @@ const onboardingSession = {
 };
 if (screen === 'onboarding') {
   localStorage.setItem(onboardingKey(onboardingSession), 'agent');
+  claudeProfileUnavailable = true;
   client.connections = async () => [];
   client.channelApplications = async () => ({ applications: [] });
 }
@@ -459,7 +460,9 @@ async function verifyToast(fail, en, zh) {
 async function verify() {
   if (screen === 'onboarding') {
     const row = () => item('.harness-pick-row', 'Claude Code');
-    const install = await waitFor(() => row()?.querySelector('.harness-row-action'));
+    const action = () => row()?.querySelector('.harness-row-action');
+    const signIn = () => root.querySelector('#onboarding-claude-code');
+    const install = await waitFor(action);
     assert(
       !item('[role="radio"]', 'Claude Code') && install.textContent === '安装',
       'Missing CLI was selectable',
@@ -469,15 +472,42 @@ async function verify() {
     install.click();
     await waitFor(() => releaseInstall);
     releaseInstall();
+    await waitFor(
+      () =>
+        signIn()?.textContent.includes(claudeLogin) &&
+        signIn()?.textContent.includes('To sign in') &&
+        action()?.textContent === 'Configure',
+    );
+    assert(
+      !item('[role="radio"]', 'Claude Code') && row()?.textContent.includes('Needs configuration'),
+      'Unauthenticated Claude Code should show sign-in guidance instead of ready state',
+    );
+    await changeLanguage('zh-CN');
+    await waitFor(
+      () =>
+        signIn()?.textContent.includes('如需登录') &&
+        signIn()?.textContent.includes(claudeLogin) &&
+        action()?.textContent === '配置',
+    );
+    action().click();
+    await waitFor(() => !signIn());
+    action().click();
+    await waitFor(() => signIn()?.textContent.includes(claudeLogin));
+    const beforeRecheck = scanRequests.length;
+    claudeProfileUnavailable = false;
+    item('#onboarding-claude-code button', '重新检测').click();
     const ready = await waitFor(() => item('[role="radio"]', 'Claude Code'));
     assert(
-      ready.textContent.includes('Ready') && installRequests.join() === 'claude-code',
-      'Install did not refresh the profile',
+      !signIn() &&
+        ready.textContent.includes('已就绪') &&
+        installRequests.join() === 'claude-code' &&
+        scanRequests.slice(beforeRecheck).includes('installation/claude-code'),
+      'Recheck after sign-in did not transition Claude Code to ready',
     );
     ready.click();
-    await changeLanguage('zh-CN');
+    await changeLanguage('en');
     assert(
-      ready.getAttribute('aria-checked') === 'true' && ready.textContent.includes('已就绪'),
+      ready.getAttribute('aria-checked') === 'true' && ready.textContent.includes('Ready'),
       'Lost the selected profile',
     );
     return;
