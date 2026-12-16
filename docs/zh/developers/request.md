@@ -12,6 +12,8 @@
 
 ## 管理 Runtime 主机上的 Gemini API Key
 
+以下密钥管理接口适用于从 `main` 分支构建的开发版。v1.2.0 的 Antigravity 沿用 CLI 登录，尚未包含 Gemini CLI。
+
 对 `antigravity` 和 `gemini`，客户端 SDK 通过 `GET /v1/harness-installations/{kind}/setup` 读取设置，通过 `POST /v1/harness-installations/{kind}/configure` 保存或清除密钥。两项操作都需要主机管理权限。桌面端管理本机 Runtime 时，代理会先验证登录账号，再使用设备凭证。OpenCode 和 OpenClaw 的 `/connect` 请求继续使用账号凭证。
 
 当 `savedCredentialUnreadable` 为 `true` 时，CLI 仍可沿用原有登录方式。替换密钥前，需要管理员通过 `{ "clear": true }` 重置已保存的密钥。

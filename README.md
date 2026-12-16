@@ -20,13 +20,13 @@
   <a href="mailto:hi.harness.official@gmail.com"><img src="docs/assets/readme/links/email.png" alt="Email hi harness" width="85" height="28"></a>
 </p>
 
-<p align="center"><img src="docs/assets/readme/hero-en.webp" width="900" alt="Turn the Harness you already use into a proactive personal assistant."></p>
+<p align="center"><img src="docs/assets/readme/hero-en.webp" width="900" alt="hi harness supports Codex, Claude Code, OpenCode, OpenClaw, Pi, Antigravity, and DeepSeek Harness."></p>
 
 <p align="center"><a href="https://hi-harness.com/demo/">Try the interactive demo →</a></p>
 
 ## Why hi harness?
 
-Codex, Pi, and OpenClaw can already do a lot once you ask. But between conversations, it’s usually up to you to spot a change, remember where you left off, and start the next round of work.
+Your Harness can already do a lot once you ask. Between conversations, it’s usually up to you to spot a change, remember where you left off, and start the next round of work.
 
 We built hi harness because an assistant should be able to notice what changed, keep a goal moving, and learn how you work. When a decision needs your attention, it should bring you in.
 
@@ -78,7 +78,7 @@ hi harness then checks your current activity, quiet hours, and notification budg
 
 ## Open and extensible
 
-- **Bring your own Harness.** Codex, Pi, OpenClaw, and OpenCode keep their own tools and permissions.
+- **Bring your own Harness.** Version 1.2.0 supports Codex, Claude Code, OpenCode, OpenClaw, Pi, Antigravity, and DeepSeek Harness. Choose [any of the seven](docs/reference/runtimes.md) for Main Chat.
 - **Connect your apps.** Follow Feishu documents you authorize. With event decisions enabled, relevant edits can trigger a follow-up.
 - **Choose where to run it.** Run the desktop client and Runtime Service together, or host the service separately.
 - **Build on it.** Add connections and tools with a Channel Plugin, or integrate another Harness through the Harness Adapter.
@@ -119,7 +119,7 @@ For service-only development on macOS, run `pnpm runtime:dev`.
 
 ### Connect your Harness
 
-Open runtime settings and connect Codex, Pi CLI, an OpenClaw Gateway, or an OpenCode service. [Harness and model setup](docs/guides/runtime-model.md)
+Open **Settings → Runtime**, choose the Harness you already use, and click **Set as runtime**. If it needs setup, follow the [Harness and model guide](docs/guides/runtime-model.md).
 
 ### Create your first goal
 
@@ -186,7 +186,7 @@ You can also reach us here.
 
 ## Acknowledgements
 
-Thanks to [Codex](https://github.com/openai/codex), [Pi](https://github.com/earendil-works/pi), [OpenClaw](https://github.com/openclaw/openclaw), and [OpenCode](https://github.com/anomalyco/opencode) for open-sourcing their Harnesses.
+Thanks to the teams behind [Codex](https://github.com/openai/codex), Claude Code, [OpenCode](https://github.com/anomalyco/opencode), [OpenClaw](https://github.com/openclaw/openclaw), [Pi](https://github.com/earendil-works/pi), Antigravity, and [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness).
 
 Thanks to [Composio](https://composio.dev) for event integration.
 

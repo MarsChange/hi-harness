@@ -1,10 +1,12 @@
 # Runtime support
 
-Compare the drivers selected in the hi harness build.
+hi harness 1.2.0 supports seven Harnesses. Once configured, any of them can power Main Chat.
+
+![Codex, Claude Code, OpenCode, OpenClaw, Pi, Antigravity, and DeepSeek Harness.](../assets/readme/hero-en.webp)
 
 ## Desktop choices
 
-Codex can reuse a working local setup. The Pi driver connects to a compatible Pi CLI and needs an accessible model. OpenClaw requires a Gateway connection. For OpenCode, select **Set as runtime** to connect the default CLI on the Runtime host. A private single-owner desktop also reuses that user’s OpenCode sign-in and settings.
+Open **Settings → Runtime**, choose an available runtime and click **Set as runtime**. For first-time setup, [check the installation, sign-in and model](../guides/runtime-model.md#pick-a-starting-point).
 
 ## Available actions
 
@@ -12,19 +14,21 @@ Driver selection makes a runtime available for configuration. Its live capabilit
 
 ## Bundled drivers
 
-| Driver      | What you provide                                                               | Reference module                      |
-| ----------- | ------------------------------------------------------------------------------ | ------------------------------------- |
-| Codex       | A working Codex setup and authentication for the intended account.             | `packages/harness-driver-codex`       |
-| Pi          | A compatible Pi CLI on the service host and a reachable model.                 | `packages/harness-driver-pi`          |
-| OpenClaw    | A reachable Gateway and the agent/profile binding required by the integration. | `packages/harness-driver-openclaw`    |
-| OpenCode    | A compatible OpenCode CLI on the Runtime host or a configured endpoint.        | `packages/harness-driver-opencode`    |
-| Antigravity | Antigravity CLI (`agy`) with a CLI sign-in or Gemini API key.                  | `packages/harness-driver-antigravity` |
-| Claude Code | A host or managed `claude` CLI and Claude Code credentials on the host.        | `packages/harness-driver-claude-code` |
-| Gemini CLI  | Gemini CLI (`gemini`) with a CLI sign-in or Gemini API key.                    | `packages/harness-driver-gemini`      |
+| Driver           | What you provide                                                               | Reference module                      |
+| ---------------- | ------------------------------------------------------------------------------ | ------------------------------------- |
+| Codex            | An existing Codex installation signed in to the intended account.              | `packages/harness-driver-codex`       |
+| Claude Code      | The `claude` CLI with an active sign-in or API credentials.                    | `packages/harness-driver-claude-code` |
+| OpenCode         | A compatible OpenCode 1.x CLI or a configured HTTP endpoint.                   | `packages/harness-driver-opencode`    |
+| OpenClaw         | A reachable Gateway and the agent/profile binding required by the integration. | `packages/harness-driver-openclaw`    |
+| Pi               | A compatible Pi CLI on the service host and a reachable model.                 | `packages/harness-driver-pi`          |
+| Antigravity      | The Antigravity CLI (`agy`) and an authenticated CLI session.                  | `packages/harness-driver-antigravity` |
+| DeepSeek Harness | The `dsh` CLI with a model provider and credentials configured.                | `packages/harness-driver-dsh`         |
 
-The build selection is in `distributions/public/harness.build.json`. Check the active driver’s capability response for the session and runtime version you actually use.
+See the [v1.2.0 driver list](https://github.com/hi-harness/hi-harness/blob/v1.2.0/distributions/public/harness.build.json). For a custom build, check `distributions/public/harness.build.json` in your checkout.
 
 ## Antigravity and Gemini CLI credentials
+
+**Development builds** from `main` add the Gemini CLI driver (`packages/harness-driver-gemini`) and support separate saved keys for Antigravity and Gemini CLI. In v1.2.0, Antigravity uses the existing CLI sign-in.
 
 In **Settings → Runtime**, an administrator can save a separate Gemini API key for each CLI. The Runtime checks the new key against the Gemini model catalog before replacing the previous key. If the check fails, the previous key stays in use. To verify a model response, send a message using that runtime.
 

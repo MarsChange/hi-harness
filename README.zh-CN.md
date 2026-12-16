@@ -20,13 +20,13 @@
   <a href="mailto:hi.harness.official@gmail.com"><img src="docs/assets/readme/links/email.png" alt="给 hi harness 发邮件" width="85" height="28"></a>
 </p>
 
-<p align="center"><img src="docs/assets/readme/hero-zh.webp" width="900" alt="让你熟悉的 Harness 成为主动工作的个人助手。"></p>
+<p align="center"><img src="docs/assets/readme/hero-zh.webp" width="900" alt="hi harness 支持 Codex、Claude Code、OpenCode、OpenClaw、Pi、Antigravity 和 DeepSeek Harness。"></p>
 
 <p align="center"><a href="https://hi-harness.com/zh/demo/">体验互动演示 →</a></p>
 
 ## 为什么做 hi harness？
 
-Codex、Pi、OpenClaw 等 Harness 已经具备了强大的执行能力，但我们与 AI 的交互方式仍然以对话为主：人发起任务，AI 执行任务，对话结束，工作也随之停止。
+你熟悉的 Harness 已经能处理很多任务。可对话一结束，往往还得你自己留意变化、回忆进度，再提醒它接着做。
 
 我们希望改变这种交互方式。AI 应该能够主动感知信息、持续推进目标、积累对用户的理解，并在真正需要人参与时发起协作。
 
@@ -78,7 +78,7 @@ hi harness 将原始对话、目标状态和长期记忆分开管理。在后台
 
 ## 开放与扩展
 
-- **自选 Harness**：支持 Codex、Pi、OpenClaw 和 OpenCode，沿用各自的工具与权限。
+- **自选 Harness**：1.2.0 支持 Codex、Claude Code、OpenCode、OpenClaw、Pi、Antigravity 和 DeepSeek Harness。[这七种 Harness](docs/zh/reference/runtimes.md) 都可以用于主聊。
 - **应用连接**：关注已授权的飞书文档。启用事件决策后，相关变化可以触发目标跟进。
 - **灵活部署**：桌面客户端与 Runtime Service 可一体运行，也可独立部署。
 - **开放架构**：通过 Channel Plugin 扩展应用连接与工具，通过 Harness Adapter 接入更多 Harness。
@@ -119,11 +119,7 @@ pnpm install --frozen-lockfile
 
 ### 连接 Harness
 
-在设置中选择并配置你的 Harness，完成连接后即可开始使用。
-
-支持 Codex、Pi CLI、OpenClaw 和 OpenCode。
-
-[Harness 与模型配置指南](docs/zh/guides/runtime-model.md)
+打开 **设置 → Runtime**，选择你常用的 Harness，点击 **设为 Runtime**。如需安装或登录，请参阅 [Harness 与模型配置指南](docs/zh/guides/runtime-model.md)。
 
 ### 创建第一个目标
 
@@ -194,7 +190,7 @@ Windows：
 
 ## 致谢
 
-感谢以下 Harness 项目开源：[Codex](https://github.com/openai/codex)、[Pi](https://github.com/earendil-works/pi)、[OpenClaw](https://github.com/openclaw/openclaw) 和 [OpenCode](https://github.com/anomalyco/opencode)。
+感谢 [Codex](https://github.com/openai/codex)、Claude Code、[OpenCode](https://github.com/anomalyco/opencode)、[OpenClaw](https://github.com/openclaw/openclaw)、[Pi](https://github.com/earendil-works/pi)、Antigravity 和 [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness) 的开发团队。
 
 感谢 [Composio](https://composio.dev) 提供事件接入能力。
 
