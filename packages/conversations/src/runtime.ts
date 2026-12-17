@@ -2899,21 +2899,7 @@ export function createRuntimeConversationService(options: RuntimeConversationOpt
       for (const turn of turns) await conversations.cancelTurn(context, id, turn.turnId);
     },
     async reconcile(context, id) {
-      // The latest turn may already be settled with an unconfirmed native outcome.
-      const state = await conversations.snapshot(context, id, {
-        messageLimit: 1,
-        includeRunDetails: false,
-        projectRunCards: true,
-      });
-      if (!state.conversations.length)
-        throw new ApplicationError('not_found', 'Conversation not found');
-      const turn = state.turns
-        .filter(
-          (item) => item.state === 'unknown_outcome' || (item.outcomeUnconfirmed && item.runId),
-        )
-        .at(-1);
-      if (!turn) throw new ApplicationError('conflict', 'No unknown execution');
-      await conversations.reconcileTurn(context, id, turn.turnId);
+      await conversations.reconcileTurn(context, id);
       return (await snapshot(context, id))!;
     },
     async pendingApprovals(context, id, runId) {

@@ -3056,7 +3056,19 @@ export function createManagedConversationService(
     },
     async reconcileTurn(context, conversationId, turnId) {
       const view = await transaction(context, async (state) => {
-        const work = await state.get('conversation-work', turnId);
+        let work: Work | undefined;
+        if (turnId === undefined) {
+          await requireConversation(state, conversationId);
+          [work] = await state.work({
+            conversationId,
+            unresolvedOutcome: true,
+            latest: true,
+            limit: 1,
+          });
+          if (!work) throw new ApplicationError('conflict', 'No unknown execution');
+        } else {
+          work = await state.get('conversation-work', turnId);
+        }
         if (!work || work.view.conversationId !== conversationId)
           throw new ApplicationError('not_found', 'Turn not found');
         if (!sameAuthority(work.origin, context))
@@ -3080,7 +3092,7 @@ export function createManagedConversationService(
       const result = await deps.execution.reconcile(context, view.runId);
       if (!terminal(result.state)) return view;
       return transaction(context, async (state) => {
-        const work = (await state.get('conversation-work', turnId))!;
+        const work = (await state.get('conversation-work', view.turnId))!;
         if (!work.outcomeUnconfirmed) return work.view;
         if (
           result.runId !== work.view.runId ||

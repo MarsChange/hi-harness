@@ -781,6 +781,49 @@ test('a stale explicit continuation recompiles full history once before dispatch
   assert.match(runtimes.calls[1].context.instruction, /Keep metric 7312/);
 });
 
+test('chat reconciles an earlier unconfirmed turn after an independent turn succeeds', async (t) => {
+  const storage = await openSqliteStorage({ dataRoot: await directory(t) });
+  const runtimes = fakeRuntimes({ unknown: true });
+  const bundle = createRuntimeConversationService({
+    storage,
+    runtimes,
+    runtimeProfileId: 'codex',
+    pollIntervalMs: 10,
+  });
+  t.after(async () => {
+    await bundle.close();
+    await storage.close();
+  });
+  const { conversationId } = await bundle.conversations.main(owner);
+  const send = async (text, state) => {
+    const { turn } = await bundle.conversations.send(owner, {
+      conversationId,
+      clientMessageId: randomUUID(),
+      text,
+    });
+    return eventually(async () => {
+      const { turns } = await bundle.conversations.snapshot(owner, conversationId);
+      return turns.find((item) => item.turnId === turn.turnId && item.state === state);
+    });
+  };
+  const original = await send('Save the chart', 'failed');
+  const completed = await send('Independent follow-up', 'succeeded');
+  assert.equal((await bundle.conversations.getRun(owner, original.runId)).outcomeUnconfirmed, true);
+
+  const snapshot = await bundle.chat.reconcile(owner, conversationId);
+  assert.equal(snapshot.status, 'succeeded');
+  assert.equal(snapshot.runId, completed.runId);
+  const recovered = await bundle.conversations.getRun(owner, original.runId);
+  assert.equal(recovered.state, 'succeeded');
+  assert.equal(recovered.outcomeUnconfirmed, undefined);
+  assert.deepEqual(await bundle.conversations.getRun(owner, completed.runId), completed);
+  await assert.rejects(bundle.chat.reconcile(owner, conversationId), {
+    code: 'conflict',
+    message: 'No unknown execution',
+  });
+  assert.equal(runtimes.calls.length, 2);
+});
+
 test('retry after restart reconciles a settled unknown turn without creating a new session', async (t) => {
   const storage = await openSqliteStorage({ dataRoot: await directory(t) });
   const create = (runtimes) =>
