@@ -83,6 +83,7 @@ interface NativeRecord {
 /** Last known-sent input within an active Run, not proof that its work has completed. */
 interface PendingContext {
   runId: string;
+  continuationKey?: string;
   compactionGeneration?: number;
   goal?: GoalContextSnapshot;
   context?: ContextPack['contextSnapshot'];
@@ -471,19 +472,21 @@ export function createRuntimeConversationService(options: RuntimeConversationOpt
       async (tx) => (await tx.get<ConversationSession[]>(sessionsCollection, id))?.value ?? [],
     );
   }
-  function continuationSession(
+  function liveContinuationSession(
     context: RequestContext,
     id: string,
     profileId: string,
-    bindingId?: string,
+    bindingId: string | undefined,
+    requireSnapshot: boolean,
   ) {
     const key = identity(context, id);
     const entry = live.get(key);
     if (
       entry &&
       entry.adapter.isCurrent?.() !== false &&
-      entry.contextSnapshot !== undefined &&
-      entry.continuationKey &&
+      entry.hasSuccessfulRun &&
+      !entry.pendingContext &&
+      (!requireSnapshot || entry.contextSnapshot !== undefined) &&
       !openings.has(key) &&
       entry.view.sessionId === bindingId &&
       entry.view.profileId === profileId &&
@@ -493,6 +496,15 @@ export function createRuntimeConversationService(options: RuntimeConversationOpt
     )
       return entry;
     return undefined;
+  }
+  function continuationSession(
+    context: RequestContext,
+    id: string,
+    profileId: string,
+    bindingId?: string,
+  ) {
+    const entry = liveContinuationSession(context, id, profileId, bindingId, true);
+    return entry?.continuationKey ? entry : undefined;
   }
   async function open(
     context: RequestContext,
@@ -507,51 +519,51 @@ export function createRuntimeConversationService(options: RuntimeConversationOpt
       await opening;
       return open(context, id, profileId, pack, freshRunId);
     }
-    const current = live.get(key);
+    const initial = live.get(key);
     if (
-      current?.transcript &&
-      current.principalId === context.principalId &&
-      current.transcript.delegationRef !== context.delegationRef
+      initial?.transcript &&
+      initial.principalId === context.principalId &&
+      initial.transcript.delegationRef !== context.delegationRef
     )
       throw new ApplicationError('forbidden', 'Session delegation changed');
     const configuration = runtimeSessionConfigurationKey(pack.runtime);
     if (
-      current?.view.profileId === profileId &&
-      current.adapter.isCurrent?.() !== false &&
-      !current.unconfirmedRunId &&
-      !current.promptUpdateUnconfirmed &&
-      current.principalId === context.principalId &&
-      current.configuration === configuration
+      initial?.view.profileId === profileId &&
+      initial.adapter.isCurrent?.() !== false &&
+      !initial.unconfirmedRunId &&
+      !initial.promptUpdateUnconfirmed &&
+      initial.principalId === context.principalId &&
+      initial.configuration === configuration
     )
-      return current.view;
+      return initial.view;
     const pending = (async () => {
       const conversation = await conversations.get(context, id);
-      if (
-        conversation.purpose === 'history' &&
-        current?.unconfirmedRunId &&
-        current.principalId === context.principalId
-      ) {
-        const result = await execution.reconcile(
-          context,
-          current.unconfirmedRunId,
-          current.view.profileId,
-        );
-        if (result.state === 'unknown_outcome') throw new Error(unconfirmedExecution);
-        delete current.unconfirmedRunId;
-        if (
-          current.view.profileId === profileId &&
-          current.adapter.isCurrent?.() !== false &&
-          current.principalId === context.principalId &&
-          current.configuration === configuration
-        )
-          return current.view;
+      if (initial?.unconfirmedRunId && initial.principalId === context.principalId) {
+        // Only imported histories require that exact session. Independent managed inputs can
+        // still start from confirmed history when the original provider is unreachable.
+        const turn = await conversations.getRun(context, initial.unconfirmedRunId);
+        try {
+          await conversations.reconcileTurn(context, id, turn.turnId);
+        } catch (error) {
+          if (
+            conversation.purpose === 'history' ||
+            (error instanceof ApplicationError && error.message !== 'Turn owner mismatch')
+          )
+            throw error;
+          reportError(context, initial.view.kind, 'conversation.reconcile', error);
+        }
+        if (initial.unconfirmedRunId && conversation.purpose === 'history')
+          throw new Error(unconfirmedExecution);
       }
+      // Reconciliation may have released the old adapter.
+      const current = live.get(key);
       const canReuse =
         current?.view.profileId === profileId &&
         current.adapter.isCurrent?.() !== false &&
         !current.unconfirmedRunId &&
         !current.promptUpdateUnconfirmed &&
         current.principalId === context.principalId;
+      if (canReuse && current.configuration === configuration) return current.view;
       if (
         canReuse &&
         current.configurationWithoutModel === runtimeSessionConfigurationKey(pack.runtime, false) &&
@@ -957,6 +969,9 @@ export function createRuntimeConversationService(options: RuntimeConversationOpt
           delete current.memoryContext;
           current.pendingContext = {
             runId,
+            ...(current.pendingContext.continuationKey && {
+              continuationKey: current.pendingContext.continuationKey,
+            }),
             compactionGeneration: recorded.compactionCount,
             steeringNoticeSent: current.pendingContext.steeringNoticeSent ?? false,
           };
@@ -966,18 +981,15 @@ export function createRuntimeConversationService(options: RuntimeConversationOpt
         const current = live.get(runSessionKey(context, owner.conversationId, runId));
         if (
           current?.principalId === context.principalId &&
-          current.view.sessionId === recorded.sessionId
+          current.view.sessionId === recorded.sessionId &&
+          current.pendingContext?.runId === runId
         ) {
           if (event.state === 'unknown_outcome') current.unconfirmedRunId = runId;
           else if (current.unconfirmedRunId === runId) delete current.unconfirmedRunId;
-          // Codex cannot resume a newly allocated thread before a turn has persisted its rollout.
-          if (event.state === 'succeeded') current.hasSuccessfulRun = true;
-        }
-        if (
-          current?.principalId === context.principalId &&
-          current.pendingContext?.runId === runId
-        ) {
           if (event.state === 'succeeded') {
+            current.hasSuccessfulRun = true;
+            if (current.pendingContext.continuationKey !== undefined)
+              current.continuationKey = current.pendingContext.continuationKey;
             if (current.pendingContext.goal)
               current.goalContextSnapshot = current.pendingContext.goal;
             if (current.pendingContext.context)
@@ -1014,7 +1026,8 @@ export function createRuntimeConversationService(options: RuntimeConversationOpt
       current?.principalId === context.principalId &&
       current.view.sessionId === detail.session.sessionId
     ) {
-      if (run.state === 'unknown_outcome') current.unconfirmedRunId = runId;
+      if (run.state === 'unknown_outcome' && current.pendingContext?.runId === runId)
+        current.unconfirmedRunId = runId;
       else if (
         (current.releaseAfterRun || current.adapter.isCurrent?.() === false) &&
         (run.state === 'succeeded' || run.state === 'failed' || run.state === 'cancelled')
@@ -1075,25 +1088,31 @@ export function createRuntimeConversationService(options: RuntimeConversationOpt
       )
         throw new ConversationPreparationError(new Error(backgroundExpired));
       const fresh = request.background?.sessionPolicy === 'fresh';
-      const retained =
-        request.historyMode === 'continuation'
-          ? continuationSession(
-              context,
-              request.owner.conversationId,
-              request.runtimeProfileId,
-              request.binding?.bindingId,
-            )
+      const incremental = request.historyMode === 'continuation';
+      const matchingContinuation = (requireSnapshot: boolean) => {
+        if (fresh || request.historyMode === 'restore' || !request.context.continuation)
+          return undefined;
+        const candidate = liveContinuationSession(
+          context,
+          request.owner.conversationId,
+          request.runtimeProfileId,
+          request.binding?.bindingId,
+          requireSnapshot,
+        );
+        if (
+          !candidate ||
+          candidate.configuration !== runtimeSessionConfigurationKey(request.context.runtime)
+        )
+          return undefined;
+        if (!requireSnapshot && request.background) return candidate;
+        return request.context.continuationKey !== undefined &&
+          candidate.continuationKey === request.context.continuationKey
+          ? candidate
           : undefined;
-      // No prior ledger entry: a stale continuation can still be rebuilt without resubmission.
-      if (
-        request.historyMode === 'continuation' &&
-        (!retained ||
-          retained.configuration !== runtimeSessionConfigurationKey(request.context.runtime) ||
-          !request.context.continuation ||
-          !request.context.continuationKey ||
-          retained.continuationKey !== request.context.continuationKey)
-      )
-        throw new ContinuationUnavailable();
+      };
+      const retained = incremental ? matchingContinuation(true) : undefined;
+      // An incremental compilation omitted history. Only rebuild before creating a dispatch ledger.
+      if (incremental && !retained) throw new ContinuationUnavailable();
       const session =
         retained?.view ??
         (await open(
@@ -1140,15 +1159,11 @@ export function createRuntimeConversationService(options: RuntimeConversationOpt
       const runTrigger = structuredClone<RunTrigger>(
         request.trigger ?? { kind: 'human', messageId: request.triggerMessageId },
       );
-      const entry = retained ?? live.get(sessionKey);
+      const entry = live.get(sessionKey);
+      // Reading session history above can yield to a session replacement or configuration change.
       const continued =
-        request.historyMode === 'continuation' ||
-        (request.historyMode !== 'restore' &&
-          !fresh &&
-          request.binding?.bindingId === session.sessionId &&
-          (Boolean(request.background) ||
-            (request.context.continuationKey !== undefined &&
-              entry?.continuationKey === request.context.continuationKey)));
+        !!entry && entry.view === session && matchingContinuation(incremental) === entry;
+      if (incremental && !continued) throw new ContinuationUnavailable();
       const memoryWindow = extractMemoryWindow(request.context, continued);
       const ledger: NativeRecord = {
         principalId: context.principalId,
@@ -1279,11 +1294,10 @@ export function createRuntimeConversationService(options: RuntimeConversationOpt
             : {}),
         ...(fresh ? { freshBackground: true as const } : {}),
       };
-      if (entry && continuationKey !== undefined && !request.background)
-        entry.continuationKey = continuationKey;
       if (entry)
         entry.pendingContext = {
           runId: id,
+          ...(continuationKey !== undefined && !request.background && { continuationKey }),
           compactionGeneration: 0,
           ...(request.context.backgroundBudgetStage
             ? { backgroundBudgetStage: request.context.backgroundBudgetStage }
@@ -1364,6 +1378,7 @@ export function createRuntimeConversationService(options: RuntimeConversationOpt
           if (baseline.memory) entry.memoryContext = baseline.memory;
           entry.pendingContext = {
             runId,
+            ...(baseline.continuationKey && { continuationKey: baseline.continuationKey }),
             compactionGeneration: expectedCompactionGeneration,
             steeringNoticeSent: baseline.steeringNoticeSent ?? false,
           };
@@ -1400,6 +1415,7 @@ export function createRuntimeConversationService(options: RuntimeConversationOpt
         steerApplied = true;
         entry.pendingContext = {
           runId,
+          ...(baseline.continuationKey && { continuationKey: baseline.continuationKey }),
           compactionGeneration: expectedCompactionGeneration,
           ...(pack.backgroundBudgetStage
             ? { backgroundBudgetStage: pack.backgroundBudgetStage }
@@ -2883,10 +2899,19 @@ export function createRuntimeConversationService(options: RuntimeConversationOpt
       for (const turn of turns) await conversations.cancelTurn(context, id, turn.turnId);
     },
     async reconcile(context, id) {
-      const state = await conversations.runtimeState(context, id);
+      // The latest turn may already be settled with an unconfirmed native outcome.
+      const state = await conversations.snapshot(context, id, {
+        messageLimit: 1,
+        includeRunDetails: false,
+        projectRunCards: true,
+      });
       if (!state.conversations.length)
         throw new ApplicationError('not_found', 'Conversation not found');
-      const turn = state.turns.find((item) => item.state === 'unknown_outcome');
+      const turn = state.turns
+        .filter(
+          (item) => item.state === 'unknown_outcome' || (item.outcomeUnconfirmed && item.runId),
+        )
+        .at(-1);
       if (!turn) throw new ApplicationError('conflict', 'No unknown execution');
       await conversations.reconcileTurn(context, id, turn.turnId);
       return (await snapshot(context, id))!;

@@ -2821,7 +2821,10 @@ export const zhCN = {
   'desktop.chat.runFailed': '执行失败',
   'desktop.chat.stopped': '已停止',
   'desktop.chat.incompleteOutcome': '未收到执行器的完整结果',
-  'desktop.chat.imageInputUnsupported': '当前执行器或附件存储暂不支持图片输入',
+  'desktop.chat.imageInputUnavailable': '无法读取本次提交的图片，请重新添加后发送。',
+  'desktop.chat.imageInputLimit':
+    '每轮最多发送 8 张图片，单张不超过 20 MiB，内嵌图片合计不超过 40 MiB。请压缩或分批发送。',
+  'desktop.chat.imageInputUnsupported': '当前执行器不支持此图片输入。',
   'desktop.chat.historySummaryOnlyNotice': '正在续接原生会话；此前的历史聊天原文未导入。',
   'desktop.chat.quota': '模型额度已用完，请换一个可用模型',
   'desktop.chat.authorization': '模型授权失败，请检查模型凭据或访问权限',
@@ -6571,8 +6574,11 @@ export const en = {
   'desktop.chat.runFailed': 'Run failed',
   'desktop.chat.stopped': 'Stopped',
   'desktop.chat.incompleteOutcome': 'The runtime did not return a complete result',
-  'desktop.chat.imageInputUnsupported':
-    'The selected runtime or attachment storage does not support image input',
+  'desktop.chat.imageInputUnavailable':
+    'An image in this message could not be read. Attach it again and resend.',
+  'desktop.chat.imageInputLimit':
+    'Send up to 8 images per turn, at most 20 MiB each and 40 MiB total for inline images. Compress them or send them in batches.',
+  'desktop.chat.imageInputUnsupported': 'The selected runtime does not support this image input.',
   'desktop.chat.historySummaryOnlyNotice':
     'Continuing the native session. Earlier transcript messages are not imported.',
   'desktop.chat.quota': 'Model quota reached. Select another available model.',
