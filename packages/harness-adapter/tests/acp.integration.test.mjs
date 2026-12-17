@@ -64,10 +64,13 @@ async function recordedPrompts(t) {
   const cwd = await mkdtemp(join(tmpdir(), 'hh-acp-instructions-'));
   t.after(() => rm(cwd, { recursive: true, force: true }));
   const wire = join(cwd, 'prompts.jsonl');
-  const harness = fixture(t, 'test-acp', {
-    cwd,
-    commandArgs: [options.commandArgs[0], 'test-acp', wire],
-  });
+  const driver = new AcpDriver(
+    'fixture',
+    { ...options, cwd, commandArgs: [options.commandArgs[0], 'test-acp', wire] },
+    'test-acp',
+  );
+  const harness = new Harness(driver);
+  t.after(() => harness.dispose());
   async function prompts() {
     return (await readFile(wire, 'utf8'))
       .trim()
@@ -78,7 +81,7 @@ async function recordedPrompts(t) {
           .map((block) => block.text),
       );
   }
-  return { harness, prompts };
+  return { driver, harness, prompts };
 }
 
 test('ACP retries an unconfirmed prompt and preserves the last delivery through unsent changes', async (t) => {
@@ -130,6 +133,69 @@ test('ACP retries an unconfirmed prompt and preserves the last delivery through 
     [next],
     [],
     [clear],
+    [],
+  ]);
+});
+
+test('ACP resends reverted instructions after an unconfirmed change or withdrawal', async (t) => {
+  const { driver, harness, prompts } = await recordedPrompts(t);
+  const session = await harness.createConversation({ systemPrompt: 'First' });
+  const send = async () => {
+    assert.equal((await harness.run(session.id, 'inspect-selection')).status, 'completed');
+  };
+  const cancelBeforeUpdate = async () => {
+    const run = harness.startRun(session.id, 'wait-before-update');
+    await run.accepted;
+    await harness.interrupt(run.id);
+    assert.equal((await run.result).status, 'cancelled');
+  };
+
+  await send();
+
+  // Revert after an unconfirmed revision while the session stays open.
+  await harness.setSessionSystemPrompt(session.id, 'Revised');
+  await cancelBeforeUpdate();
+  await harness.setSessionSystemPrompt(session.id, 'First');
+  await send();
+  await send();
+
+  // Revert back to empty after an unconfirmed non-empty revision.
+  await harness.setSessionSystemPrompt(session.id, '');
+  await send();
+  await harness.setSessionSystemPrompt(session.id, 'Temporary');
+  await cancelBeforeUpdate();
+  await harness.setSessionSystemPrompt(session.id, '');
+  await send();
+  await send();
+
+  // Revert after an unconfirmed withdrawal that ended with an unknown outcome while open.
+  const open = await driver.create({ systemPrompt: 'First', tools: [] });
+  assert.equal((await driver.run(open, 'inspect-selection', async () => '')).status, 'completed');
+  await driver.setSystemPrompt(open, '');
+  assert.equal((await driver.run(open, 'lost-response', async () => '')).status, 'unknown');
+  await driver.setSystemPrompt(open, 'First');
+  assert.equal((await driver.run(open, 'inspect-selection', async () => '')).status, 'completed');
+  assert.equal((await driver.run(open, 'inspect-selection', async () => '')).status, 'completed');
+
+  const first = 'Runtime instructions:\n[hi-harness instructions chars 5]\nFirst\n\n';
+  const replace =
+    'Runtime instructions:\nReplace the previous runtime instructions with the following.\n';
+  const replaceFirst = replace + '[hi-harness instructions chars 5]\nFirst\n\n';
+  const revised = replace + '[hi-harness instructions chars 7]\nRevised\n\n';
+  const temporary = 'Runtime instructions:\n[hi-harness instructions chars 9]\nTemporary\n\n';
+  const clear = 'Runtime instructions:\nThe previous runtime instructions no longer apply.\n\n';
+  assert.deepEqual(await prompts(), [
+    [first],
+    [revised],
+    [replaceFirst],
+    [],
+    [clear],
+    [temporary],
+    [clear],
+    [],
+    [first],
+    [clear],
+    [replaceFirst],
     [],
   ]);
 });

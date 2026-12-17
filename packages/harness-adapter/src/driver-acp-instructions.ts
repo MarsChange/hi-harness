@@ -52,9 +52,9 @@ export class AcpInstructions {
     const { delivered, pending } = this.receipt;
     // Only the latest dispatch may still confirm an uncertain delivery.
     delete this.receipt.pending;
-    // An empty prompt is silent on a fresh session. A pending withdrawal still
-    // needs to be sent if history could not confirm it.
-    if (delivered === this.requested || (!delivered && !pending && !this.text)) return '';
+    // Skip only when no unconfirmed change could still have been persisted.
+    // An empty prompt stays silent on a fresh session.
+    if (!pending && (delivered === this.requested || (!delivered && !this.text))) return '';
     this.receipt.pending = { runId, hash: this.requested };
     if (!this.text) return prefix + cleared + '\n\n';
     const change = delivered && delivered !== empty ? revised : '';

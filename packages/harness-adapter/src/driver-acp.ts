@@ -240,6 +240,19 @@ export class AcpDriver implements DriverPort {
     );
   }
 
+  protected invalidateInstructions(id: string, compactionId?: string) {
+    const session = this.sessions.get(id);
+    if (session) {
+      if (compactionId !== undefined) {
+        if (session.compactionId === compactionId) return;
+        session.compactionId = compactionId;
+      }
+      session.instructions.compact();
+      return;
+    }
+    this.closedReceipts.delete(id);
+  }
+
   private startProcess() {
     if (this.disposed) throw new Error('Driver disposed');
     const child = spawn(

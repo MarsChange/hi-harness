@@ -471,6 +471,54 @@ test('OpenCode checks the fork archive for an uncertain revision and confirms ev
   }
 });
 
+test('OpenCode reconcile invalidates pre-compaction receipts instead of confirming them', async (t) => {
+  const { h, parent, save, messages, prompts, send } = await openReceiptFixture(t);
+  const firstLost = await h.run(parent.id, 'lost-response');
+  assert.equal(firstLost.status, 'unknown');
+  const [first] = await prompts();
+  messages.push(
+    { id: 'u1', type: 'user', text: first.map((b) => b.text).join('\n'), time: { created: 1 } },
+    { id: 'comp-1', type: 'compaction', status: 'completed', time: { created: 2 } },
+    { id: 'idle-1', type: 'idle', outcome: 'succeeded', time: { created: 3 } },
+  );
+  await save();
+  assert.equal((await h.reconcileRun(parent.id)).status, 'completed');
+  // Pre-compaction pending instructions must not be confirmed; next turn replays them once.
+  assert.deepEqual(await send(parent), [first[1]]);
+  assert.deepEqual(await send(parent), []);
+
+  // Even when a later turn carried no new instructions, a completed compaction after it
+  // invalidates the previously delivered receipt on the still-open session.
+  const secondLost = await h.run(parent.id, 'lost-response');
+  assert.equal(secondLost.status, 'unknown');
+  const second = (await prompts()).at(-1);
+  assert.deepEqual(second.slice(1, -1), []);
+  messages.push(
+    { id: 'u2', type: 'user', text: second.map((b) => b.text).join('\n'), time: { created: 4 } },
+    { id: 'idle-2', type: 'idle', outcome: 'succeeded', time: { created: 5 } },
+    { id: 'comp-2', type: 'compaction', status: 'completed', time: { created: 6 } },
+  );
+  await save();
+  assert.equal((await h.reconcileRun(parent.id)).status, 'completed');
+  assert.deepEqual(await send(parent), [first[1]]);
+  assert.deepEqual(await send(parent), []);
+
+  // A completed compaction before the turn and a failed compaction after it still allow confirming.
+  await h.setSessionSystemPrompt(parent.id, 'PostCompaction');
+  const thirdLost = await h.run(parent.id, 'lost-response');
+  assert.equal(thirdLost.status, 'unknown');
+  const third = (await prompts()).at(-1);
+  assert.match(third[1].text, /PostCompaction/);
+  messages.push(
+    { id: 'u3', type: 'user', text: third.map((b) => b.text).join('\n'), time: { created: 7 } },
+    { id: 'comp-failed', type: 'compaction', status: 'failed', time: { created: 8 } },
+    { id: 'idle-3', type: 'idle', outcome: 'succeeded', time: { created: 9 } },
+  );
+  await save();
+  assert.equal((await h.reconcileRun(parent.id)).status, 'completed');
+  assert.deepEqual(await send(parent), []);
+});
+
 test('ACP refuses a fork when the parent starts a prompt during setup', async (t) => {
   const { driver, nativeId, opts } = await openReceiptFixture(t);
   const controller = new AbortController();

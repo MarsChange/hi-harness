@@ -221,8 +221,14 @@ export class OpenCodeAcpDriver extends AcpDriver {
 
   async reconcilePersisted(id: string, runId: string) {
     try {
-      const result = await turnReceipt(this.nativeOptions, id, runId);
-      if (result.status !== 'unknown') this.confirmInstructions(id, runId);
+      const { result, compactedAfterTurn, compactionId } = await turnReceipt(
+        this.nativeOptions,
+        id,
+        runId,
+      );
+      if (compactionId) this.invalidateInstructions(id, compactionId);
+      else if (!compactedAfterTurn && result.status !== 'unknown')
+        this.confirmInstructions(id, runId);
       return result;
     } catch (error) {
       if (!(error instanceof WorkspaceError)) throw error;
