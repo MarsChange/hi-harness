@@ -549,6 +549,9 @@ importers:
       '@hi-harness/contracts':
         specifier: workspace:*
         version: link:../../packages/contracts
+      '@hi-harness/decision-gemini':
+        specifier: workspace:*
+        version: link:../../plugins/decisions/gemini
       '@hi-harness/decision-jev':
         specifier: workspace:*
         version: link:../../plugins/decisions/jev
@@ -1262,6 +1265,9 @@ importers:
       '@hi-harness/observability':
         specifier: workspace:*
         version: link:../observability
+      '@hi-harness/prompts':
+        specifier: workspace:*
+        version: link:../prompts
       '@hi-harness/storage':
         specifier: workspace:*
         version: link:../storage
@@ -1606,6 +1612,18 @@ importers:
       '@types/node':
         specifier: 22.20.5
         version: 22.20.5
+
+  plugins/decisions/gemini:
+    dependencies:
+      '@hi-harness/contracts':
+        specifier: workspace:*
+        version: link:../../../packages/contracts
+      '@hi-harness/plugin-sdk':
+        specifier: workspace:*
+        version: link:../../../packages/plugin-sdk
+      zod:
+        specifier: 4.1.12
+        version: 4.1.12
 
   plugins/decisions/jev:
     dependencies:

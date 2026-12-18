@@ -25,6 +25,7 @@
     "@hi-harness/plugin-hi-harness-chrome": "workspace:*",
     "@hi-harness/plugin-devtools": "workspace:*",
     "@hi-harness/decision-openai": "workspace:*",
+    "@hi-harness/decision-gemini": "workspace:*",
     "@hi-harness/channel-feishu": "workspace:*",
     "@hi-harness/channel-dingtalk": "workspace:*",
     "@hi-harness/channel-composio": "workspace:*",

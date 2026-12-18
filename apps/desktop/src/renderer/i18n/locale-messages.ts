@@ -1395,6 +1395,13 @@ export const zhCN = {
   'settings.modelSettings.modelApiKey': '模型 API Key',
   'settings.modelSettings.saving': '正在保存…',
   'settings.modelSettings.saveModel': '保存模型',
+  'settings.modelSettings.maxOutputTokens': '输出 Token 上限',
+  'settings.modelSettings.maxOutputTokensPlaceholder': '使用供应商默认值',
+  'settings.modelSettings.maxOutputTokensHelp':
+    '每次 Responses API 请求会以 max_output_tokens 传给模型；留空则使用供应商默认值。',
+  'settings.modelSettings.maxOutputTokensUnsupported':
+    'Chat Completions 供应商不支持 max_output_tokens，该上限不会生效。',
+  'settings.modelSettings.maxOutputTokensSummary': '输出上限 {count} Token',
   'settings.decisionSettings.theConfigurationChangedReopenModel':
     '配置已变化。请关闭弹框后重新编辑，核对最新配置再保存。',
   'settings.decisionSettings.signInAgainToConfigure': '请重新登录后配置。',
@@ -5009,6 +5016,13 @@ export const en = {
   'settings.modelSettings.modelApiKey': 'Model API key',
   'settings.modelSettings.saving': 'Saving…',
   'settings.modelSettings.saveModel': 'Save model',
+  'settings.modelSettings.maxOutputTokens': 'Max output tokens',
+  'settings.modelSettings.maxOutputTokensPlaceholder': 'Provider default',
+  'settings.modelSettings.maxOutputTokensHelp':
+    'Sent as max_output_tokens on each Responses API request. Leave empty to use the provider default.',
+  'settings.modelSettings.maxOutputTokensUnsupported':
+    'Chat Completions providers cannot honor max_output_tokens, so this limit is not applied.',
+  'settings.modelSettings.maxOutputTokensSummary': 'Max output {count} tokens',
   'settings.decisionSettings.theConfigurationChangedReopenModel':
     'The configuration changed. Close the editor and reopen it to review the latest settings.',
   'settings.decisionSettings.signInAgainToConfigure': 'Sign in again to configure this service.',

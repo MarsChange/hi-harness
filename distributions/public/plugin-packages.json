@@ -141,6 +141,10 @@
       "export": "decisionPlugin"
     },
     {
+      "module": "@hi-harness/decision-gemini",
+      "export": "decisionPlugin"
+    },
+    {
       "module": "@hi-harness/channel-feishu",
       "export": "settingsPlugin",
       "grants": ["http:register", "channels:manage"],
