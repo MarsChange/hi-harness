@@ -10,13 +10,16 @@ import {
   createRuntimeConversationService,
 } from '../../packages/conversations/dist/index.js';
 import { startGateway } from '../../packages/gateway/dist/index.js';
+import { createApplicationHandler } from '../../packages/gateway/dist/routes.js';
 import { createChatClient, createGatewayClient } from '../../packages/client-sdk/dist/index.js';
 import { ApplicationError, ChannelError } from '../../packages/contracts/dist/index.js';
 import { compileConversationContext } from '../../packages/context/dist/index.js';
 import { createHarnessRuntime } from '../../packages/execution/dist/index.js';
 import { attachmentMarkdown } from '../../packages/contracts/dist/chat-attachment.js';
+import { createAttentionReader } from '../../packages/notifications/dist/index.js';
 import { acpReferences } from '../../packages/runtime/dist/index.js';
 import { createChatInlineImages } from '../../apps/runtime-service/dist/bootstrap/conversations/chat-inline-images.js';
+import { createSidechatDispatchToolService } from '../../apps/runtime-service/dist/bootstrap/conversations/sidechat-dispatch-tools.js';
 import { runPluginCommandFromChat } from '../../apps/runtime-service/dist/plugins/install-command.js';
 
 const owner = {
@@ -42,6 +45,7 @@ async function eventually(check, timeoutMs = 5000) {
 }
 function fakeRuntimes({
   approvals = false,
+  beforeSession,
   unknown = false,
   wakeFailure = false,
   shutdown,
@@ -62,6 +66,7 @@ function fakeRuntimes({
       enforcement: 'cooperative',
     }),
     async createSession(input) {
+      if (beforeSession) await beforeSession;
       sessions.push(input);
       return {
         runtimeSessionId: randomUUID(),
@@ -153,6 +158,68 @@ function fakeRuntimes({
   };
   return runtimes;
 }
+
+test('live chat shows only the active run while stored tool traces remain complete', async (t) => {
+  const storage = await openSqliteStorage({ dataRoot: await directory(t) });
+  const runtimes = fakeRuntimes();
+  const adapter = await runtimes.acquire();
+  const output = 'x'.repeat(16384);
+  const result = { rows: [output] };
+  const finish = Promise.withResolvers();
+  adapter.observe = async function* ({ nativeRunId }) {
+    yield { nativeRunId, sequence: 1, type: 'started' };
+    const tool = { nativeRunId, callId: 'list', name: 'goals_list' };
+    yield { ...tool, sequence: 2, type: 'tool_started' };
+    yield { ...tool, sequence: 3, type: 'tool_completed', failed: false, output, result };
+    if (runtimes.calls.length === 2) await finish.promise;
+    yield { nativeRunId, sequence: 4, type: 'terminal', state: 'succeeded' };
+  };
+  const bundle = createRuntimeConversationService({
+    storage,
+    runtimes,
+    runtimeProfileId: 'codex',
+    pollIntervalMs: 10,
+  });
+  t.after(async () => {
+    finish.resolve();
+    await bundle.close();
+    await storage.close();
+  });
+  const { conversationId } = await bundle.chat.main(owner, 'codex');
+  const send = (text) => bundle.chat.append(owner, { conversationId, text, clientMessageId: text });
+  await send('first');
+  const first = await eventually(async () => {
+    const chat = await bundle.chat.get(owner, conversationId);
+    return chat.status === 'succeeded' && chat;
+  });
+  await send('second');
+  const active = await eventually(async () => {
+    const chat = await bundle.chat.get(owner, conversationId);
+    return (
+      chat.status === 'running' &&
+      chat.events.some(
+        ({ runId, event }) => runId === chat.runId && event.type === 'tool_completed',
+      ) &&
+      chat
+    );
+  });
+  assert.notEqual(active.runId, first.runId);
+  assert.ok(active.events.every(({ runId }) => runId === active.runId));
+  const step = active.events.find(({ event }) => event.type === 'tool_completed').event;
+  assert.ok(!('result' in step));
+  assert.ok(step.output.length <= 512);
+  const stored = await bundle.conversations.snapshot(owner, conversationId);
+  assert.equal(stored.runtimeRuns.length, 2);
+  for (const detail of stored.runtimeRuns) {
+    const event = detail.events.find((e) => e.type === 'tool_completed');
+    assert.equal(event.output, output);
+    assert.deepEqual(event.result, result);
+    const trace = await bundle.chat.run(owner, conversationId, detail.run.runId);
+    const part = trace.messages.flatMap((m) => m.content).find((c) => c.type === 'tool_result');
+    assert.equal(part.content, output);
+    assert.deepEqual(part.result, result);
+  }
+});
 
 test('inline images are bound to the visible assistant message and its original run', async (t) => {
   const dataRoot = await directory(t);
@@ -347,6 +414,169 @@ test('Codex selection without a default model returns the snapshot and does not 
   assert.equal((await bundle.conversations.main(owner)).runtimeProfileId, 'codex');
 });
 
+test('external CLI history excludes managed workers and rechecks profile access on cached reads', async (t) => {
+  const dataRoot = await directory(t);
+  const home = join(dataRoot, 'external');
+  const folder = join(home, 'sessions', '2026');
+  await mkdir(folder, { recursive: true });
+  for (const originator of ['codex-cli', 'hh-sidechat']) {
+    const records = [
+      { type: 'session_meta', payload: { id: originator, originator, cwd: '/demo' } },
+      {
+        type: 'response_item',
+        payload: { type: 'message', role: 'user', content: 'Check the release' },
+      },
+    ];
+    await writeFile(
+      join(folder, originator + '.jsonl'),
+      records.map((r) => JSON.stringify(r)).join('\n'),
+    );
+  }
+  const storage = await openSqliteStorage({ dataRoot });
+  const runtimes = fakeRuntimes();
+  const bundle = createRuntimeConversationService({
+    storage,
+    runtimes,
+    runtimeProfileId: 'codex',
+    externalCodex: { profileId: 'codex', home },
+  });
+  t.after(async () => {
+    await bundle.close();
+    await storage.close();
+  });
+  const { chat } = bundle;
+  const { sessions } = await chat.sidechats(owner);
+  assert.equal(sessions.length, 1);
+  const [row] = sessions;
+  assert.equal(row.title, 'Check the release');
+  assert.equal(row.sidechatOrigin, 'external');
+  const snapshot = await chat.get(owner, row.conversationId);
+  assert.equal(snapshot.canSend, false);
+  assert.equal(snapshot.extensions.externalCodex.sourceLabel, 'Codex CLI');
+
+  runtimes.sidechatSources = () => [];
+  assert.deepEqual((await chat.sidechats(owner)).sessions, []);
+  assert.equal(await chat.get(owner, row.conversationId), null);
+});
+
+for (const [outcome, expected] of [
+  ['succeeded', 'review'],
+  ['failed', 'attention'],
+  ['cancelled', 'done'],
+]) {
+  test(`GET /v1/chat/sidechats tracks a dispatched worker through ${outcome}`, async (t) => {
+    const start = Promise.withResolvers();
+    const runtimes = fakeRuntimes({
+      beforeSession: start.promise,
+      ...(outcome === 'succeeded' ? { approvals: true } : { shutdown: outcome }),
+    });
+    const storage = await openSqliteStorage({ dataRoot: await directory(t) });
+    const bundle = createRuntimeConversationService({
+      storage,
+      runtimes,
+      runtimeProfileId: 'codex',
+      pollIntervalMs: 10,
+    });
+    t.after(async () => {
+      start.resolve();
+      runtimes.approval.resolve();
+      await bundle.close();
+      await storage.close();
+    });
+    const { chat } = bundle;
+    const handle = createApplicationHandler(
+      { conversations: chat, authenticate: async () => owner },
+      () => 'http://localhost',
+    );
+    const tools = createSidechatDispatchToolService({
+      historySources: (ctx) => chat.historySources(ctx),
+      createDraft: (ctx, profileId, id) => chat.createHistoryDraft(ctx, profileId, id),
+      rename: (ctx, conversationId, name) =>
+        chat.manageSidechats(ctx, { action: 'rename', conversationId, name }),
+      append: (ctx, input) => chat.append(ctx, input, 'receipt'),
+      sidechats: (ctx, page) => chat.sidechats(ctx, page),
+    });
+    const input = { harness: 'codex', title: 'Check release', prompt: 'Run the release checks' };
+    const main = await bundle.conversations.main(owner);
+    const cursor = await bundle.conversations.syncCursor(owner);
+    const { output } = await tools.invoke(owner, {
+      name: 'sidechat_dispatch',
+      callId: 'dispatch',
+      runId: 'main-run',
+      input,
+    });
+    const { conversationId } = output;
+    const row = async (query = '') => {
+      let response;
+      await handle(
+        {
+          method: 'GET',
+          url: '/v1/chat/sidechats' + query,
+          headers: { host: 'localhost', authorization: 'Bearer test' },
+        },
+        {
+          writeHead: (status) => assert.equal(status, 200),
+          end: (body) => (response = JSON.parse(body)),
+        },
+      );
+      const session = response.sessions.find((item) => item.conversationId === conversationId);
+      assert.ok(session, 'The dispatched worker should be listed immediately');
+      return session;
+    };
+    const waitFor = (state) =>
+      eventually(async () =>
+        (await bundle.conversations.snapshot(owner, conversationId)).turns.some(
+          (turn) => turn.state === state,
+        ),
+      );
+    // The worker must appear before the harness even returns a native session.
+    const first = await row();
+    assert.equal(first.sidechatOrigin, 'hh');
+    assert.equal(first.title, input.title);
+    assert.equal(first.runtimeKind, input.harness);
+    assert.equal(first.sourceLabel, 'Codex');
+    assert.equal(first.status, 'running');
+    assert.equal(first.status, output.status);
+    // The socket watching Main Chat must receive the worker ID on the same change stream.
+    assert.notEqual(conversationId, main.conversationId);
+    const initial = await bundle.conversations.changes(owner, cursor);
+    assert.ok(
+      initial.changes.some(
+        (event) =>
+          event.type === 'conversation.created' &&
+          event.conversation.conversationId === conversationId,
+      ),
+    );
+    start.resolve();
+    if (outcome === 'succeeded') {
+      await waitFor('awaiting_approval');
+      assert.equal((await row()).status, 'attention');
+    } else {
+      await waitFor('running');
+      assert.equal((await row('?limit=50')).status, 'running');
+    }
+    runtimes.approval.resolve();
+    await waitFor(outcome);
+    const completed = await row();
+    assert.equal(completed.title, input.title);
+    assert.equal(completed.status, expected);
+    const updates = await bundle.conversations.changes(owner, initial.cursor);
+    assert.ok(
+      updates.changes.some(
+        (event) =>
+          event.type === 'turn.updated' &&
+          event.turn.conversationId === conversationId &&
+          event.turn.state === outcome,
+      ),
+    );
+    if (outcome === 'succeeded') {
+      const nextDay = Date.parse(completed.updatedAt) + 24 * 60 * 60_000;
+      t.mock.method(Date, 'now', () => nextDay);
+      assert.equal((await row()).status, 'done');
+    }
+  });
+}
+
 test('Nest HTTP and WS project one durable queue through Runtime tools, approval and two serial runs', async (t) => {
   const storage = await openSqliteStorage({ dataRoot: await directory(t) });
   const runtimes = fakeRuntimes({ approvals: true });
@@ -411,6 +641,8 @@ test('Nest HTTP and WS project one durable queue through Runtime tools, approval
   t.after(() => ws.close());
   ws.send(JSON.stringify({ type: 'auth', token: 'test' }));
   await eventually(() => messages.some((event) => event.type === 'snapshot'));
+  const readAttention = createAttentionReader(bundle.conversations, await directory(t));
+  await readAttention(owner);
   const path = '/v1/conversations/' + chat.conversationId;
   const first = await request(path + '/messages', 'POST', {
     clientMessageId: 'first',
@@ -462,6 +694,9 @@ test('Nest HTTP and WS project one durable queue through Runtime tools, approval
       .map((message) => message.text),
     ['answer', 'answer'],
   );
+  // Hidden finals must stay out of both incremental reads and full snapshots.
+  assert.deepEqual((await readAttention(owner)).items, []);
+  assert.deepEqual((await request('/v1/notifications')).items, []);
   const records = snapshot.runtimeRuns.map((detail) => detail.run);
   assert.ok(
     records.every((run) =>

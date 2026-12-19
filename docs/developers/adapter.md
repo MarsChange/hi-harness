@@ -55,6 +55,8 @@ DSH can receive a file as an ACP resource link. For a PNG added or dropped into 
 
 ## Interpret the result
 
+Claude Code can exit before the adapter reads its final reply. A complete result settles the turn as soon as the adapter reads it. If standard output ends without a result after dispatch, the outcome is `unknown` with `runtime_connection_lost`, even if standard error stays open. If standard output stays open and no result arrives, the idle timeout still applies (three minutes by default). You can also cancel the turn.
+
 A lost connection can leave the caller uncertain whether a tool produced a side effect. Preserve the session and run identity. Use the driver’s reconciliation capability if available. Repeating an instruction that may already have succeeded could perform it twice.
 
 ## Read subscription limits

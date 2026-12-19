@@ -1,4 +1,9 @@
 import { sidechatTitleGenerator } from './sidechat-title.js';
+import {
+  createExternalCodexReader,
+  harnessSourceLabel,
+  isExternalCodexId,
+} from './external-codex.js';
 import { extractAttachmentViews } from '@hi-harness/contracts/chat-attachment';
 import { observePreparation } from '@hi-harness/observability';
 import { traceServiceObject } from './spans.js';
@@ -32,6 +37,7 @@ import {
   type RuntimeApproval,
   type RuntimeSession,
   type RunTrigger,
+  type SidechatSummary,
 } from '@hi-harness/contracts';
 import { conversationMessageKey, type StorageTransaction } from '@hi-harness/storage';
 import { createExecutionService, executionRunId } from '@hi-harness/execution';
@@ -53,6 +59,7 @@ import {
 import { messageReferenceMetadata } from './message-references.js';
 import { applyEvent, summarize } from './record.js';
 import { initialSidechatPermission } from './runtime-selection.js';
+import { snapshotEvents } from './snapshot-events.js';
 import { getRunDetail, putRunDetail } from './run-details.js';
 import {
   bindTranscript,
@@ -151,6 +158,59 @@ async function readRun(tx: StorageTransaction, context: RequestContext, runId: s
 const sessionsCollection = 'conversation-runtime-sessions';
 const hash = (value: unknown) => createHash('sha256').update(JSON.stringify(value)).digest('hex');
 const now = () => new Date().toISOString();
+const sidechatReviewWindowMs = 24 * 60 * 60_000;
+
+async function sidechatActivity(
+  tx: StorageTransaction,
+  conversationId: string,
+): Promise<Pick<SidechatSummary, 'status' | 'updatedAt'>> {
+  // The empty message window selects just nonterminal turns and the latest turn by index.
+  // A native session may stay open between turns, or not exist yet for an accepted message.
+  const work = await tx.conversationRows<Work>({
+    kind: 'work',
+    conversationId,
+    windowMessageIds: [],
+  });
+  const turns = work.map(({ value }) => value.view);
+  const current = turns.find((turn) =>
+    ['starting', 'running', 'awaiting_approval', 'cancelling', 'unknown_outcome'].includes(
+      turn.state,
+    ),
+  );
+  const queued = turns.find((turn) => turn.state === 'queued');
+  const turn = current ?? queued ?? turns.at(-1);
+  if (!turn) return { status: 'done' };
+
+  let { state, updatedAt } = turn;
+  if (current?.runId && state !== 'unknown_outcome' && state !== 'cancelling') {
+    // Approval and terminal events are saved before the queue reconciles its turn.
+    const [record] = await tx.getConversationRuns([current.runId]);
+    const run = record?.value;
+    if (run?.conversationId === conversationId) {
+      state = run.status;
+      updatedAt = run.endedAt ?? updatedAt;
+    }
+  }
+  switch (state) {
+    case 'awaiting_approval':
+    case 'failed':
+    case 'unknown_outcome':
+      return { status: 'attention', updatedAt };
+    case 'succeeded':
+    case 'cancelled':
+      if (queued) return { status: 'running', updatedAt: queued.updatedAt };
+      return {
+        status:
+          state === 'succeeded' && Date.now() - Date.parse(updatedAt) < sidechatReviewWindowMs
+            ? 'review'
+            : 'done',
+        updatedAt,
+      };
+    default:
+      return { status: 'running', updatedAt };
+  }
+}
+
 // Main and Goal background work publishes through output tools. A sidechat can use native final text.
 function showFinalText(purpose: ConversationView['purpose'], trigger: RunTrigger) {
   return (
@@ -309,8 +369,8 @@ export function createRuntimeConversationService(options: RuntimeConversationOpt
           (selectedProfile?.kind === 'codex' ? undefined : selectedProfile?.defaultPermission);
         pack.instruction = pack.nativeInstruction ?? input.trigger.text;
         pack.continuation = pack.instruction;
+        // Sidechat acts as a clean execution worker without Main Chat persona/system prompt.
         pack.runtime = {
-          ...(pack.systemContext ? { systemPrompt: pack.systemContext } : {}),
           ...(input.conversation.runtimeModel
             ? {
                 model: options.modelSelection
@@ -2041,9 +2101,7 @@ export function createRuntimeConversationService(options: RuntimeConversationOpt
         ...request,
         runId: latestRun!.run.runId,
       })),
-      events: details
-        .flatMap((d) => d.events.map((event) => ({ runId: d.run.runId, event })))
-        .slice(-100),
+      events: snapshotEvents(latestRun),
       ...(backgroundPause ? { backgroundPause } : {}),
       ...(backgroundPause?.reason === 'background_budget_exhausted'
         ? { backgroundPauseReason: backgroundPause.reason }
@@ -2508,6 +2566,12 @@ export function createRuntimeConversationService(options: RuntimeConversationOpt
   }
   const sidechatSources = (context: RequestContext) =>
     options.runtimes.sidechatSources?.(context) ?? options.runtimes.historySources(context);
+  const external = options.externalCodex;
+  const codexReader = external && createExternalCodexReader(external.home, external.profileId);
+  const externalReader = (sources: readonly { kind: string; profileId: string }[]) =>
+    sources.some((s) => s.kind === 'codex' && s.profileId === external?.profileId)
+      ? codexReader
+      : undefined;
   async function append(
     context: RequestContext,
     input: import('./chat-api.js').AppendMessageInput,
@@ -2541,7 +2605,7 @@ export function createRuntimeConversationService(options: RuntimeConversationOpt
         conversations.sidechatConversations(context, page && { ...page, limit: page.limit + 1 }),
         page?.before || page?.archived ? [] : conversations.sidechatFolders(context),
       ]);
-      const sessions: import('@hi-harness/contracts').SidechatSummary[] = [];
+      const sessions: SidechatSummary[] = [];
       let pendingOrigins = 0;
       const nextCursor =
         page && views.length > page.limit ? views[page.limit - 1]!.conversationId : undefined;
@@ -2580,7 +2644,58 @@ export function createRuntimeConversationService(options: RuntimeConversationOpt
           folderId: view.sidechatFolderId ?? null,
           archived: view.sidechatArchived ?? false,
           createdAt: view.createdAt,
+          sidechatOrigin: origin,
+          runtimeKind: source.kind,
+          sourceLabel: harnessSourceLabel(source.kind),
+          external: false,
         });
+      }
+      if (sessions.length) {
+        await options.storage.transaction(context, async (tx) => {
+          for (const session of sessions) {
+            Object.assign(session, await sidechatActivity(tx, session.conversationId));
+          }
+        });
+        // Auto-settle completed sidechats whose outcome was already spoken back to Main Chat.
+        try {
+          const main = await conversations.main(context);
+          const mainSnap = await snapshot(context, main.conversationId, 30);
+          const assistantReplies = (mainSnap?.messages ?? []).filter(
+            (m) => m.role === 'assistant' && m.text.trim(),
+          );
+          for (const session of sessions) {
+            if (session.status === 'running' || session.status === 'attention') continue;
+            const title = session.title.trim();
+            if (!title) continue;
+            const refTime = Date.parse(session.updatedAt ?? session.createdAt);
+            const spoken = assistantReplies.some((reply) => {
+              const replyTime = Date.parse(reply.createdAt);
+              // Only a Main Chat report strictly after the worker finished settles it
+              // (never the earlier "dispatched / 已接单" acknowledgement).
+              const afterCompletion =
+                Number.isFinite(refTime) && Number.isFinite(replyTime) && replyTime >= refTime;
+              return (
+                afterCompletion &&
+                (reply.text.includes(title) || reply.text.includes(session.conversationId))
+              );
+            });
+            if (spoken) {
+              session.autoSettled = true;
+              session.settledReason = 'spoken_to_main';
+            }
+          }
+        } catch {
+          // Non-fatal: skip spoken-to-main check if main conversation is unavailable.
+        }
+      }
+      const reader = externalReader(sources);
+      if (reader && !page?.before && !page?.archived && !page?.onlyId) {
+        try {
+          sessions.push(...(await reader.list()));
+        } catch (error) {
+          // Unreadable CLI history must not hide running managed workers.
+          reportError(context, 'codex', 'conversation.external_history', error);
+        }
       }
       sessions.sort(
         (a, b) =>
@@ -2772,6 +2887,10 @@ export function createRuntimeConversationService(options: RuntimeConversationOpt
       return choose(context, conversation.conversationId, input.profileId);
     },
     async get(context, id, limit, window) {
+      if (isExternalCodexId(id)) {
+        const reader = externalReader(await chat.historySources(context));
+        return reader ? reader.get(id) : null;
+      }
       if (!window) return snapshot(context, id, limit);
       const pageSize = limit ?? 60;
       if (window.paged && window.source === 'native')

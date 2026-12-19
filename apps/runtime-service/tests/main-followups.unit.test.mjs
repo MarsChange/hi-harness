@@ -189,3 +189,56 @@ test('identical checks for different subjects keep their own evidence in either 
   ]);
   assert.deepEqual(combined.map((item) => item.checkScope).sort(), ['RX42', 'RX43']);
 });
+
+test('a project check and its unscoped copy leave room for a second event', async () => {
+  const text = 'Compare renewal conversion for paid accounts.';
+  const check = { ...past(text), checkScope: 'RX42', sourceId: 'message:project' };
+  const copy = { ...past(text), sourceId: 'message:earlier' };
+  const other = { ...past('What is the LY97 status?'), sourceId: 'message:status' };
+  const conversion = event('RX42 renewal conversion for paid accounts fell', 'conversion');
+  const status = event('LY97 approved', 'status');
+
+  for (const history of [
+    [check, copy, other],
+    [other, copy, check],
+  ]) {
+    const read = async () => history;
+    const events = [conversion, status];
+    const hits = await relatedMainInputs(read, context, 'main', events);
+    assert.deepEqual(
+      hits.map(({ request_id, messageId }) => [request_id, messageId]),
+      [
+        ['conversion', 'project'],
+        ['status', 'status'],
+      ],
+    );
+    const followup = await mainEventFollowup(read, context, {
+      conversation: { purpose: 'main', conversationId: 'main' },
+      eventBatch: { batch_id: 'updates', events },
+    });
+    assert.equal(followup.query, [conversion.event.body, status.event.body].join('\n'));
+  }
+});
+
+test('the unscoped copy can still match a different event', async () => {
+  const text = 'Compare renewal conversion for paid accounts.';
+  const read = async () => [
+    { ...past(text), checkScope: 'RX42', sourceId: 'message:project' },
+    { ...past(text), sourceId: 'message:earlier' },
+  ];
+  const project = event('RX42 renewal conversion for paid accounts fell', 'project');
+  const general = event('Renewal conversion rose', 'general');
+  for (const events of [
+    [project, general],
+    [general, project],
+  ]) {
+    const hits = await relatedMainInputs(read, context, 'main', events);
+    assert.deepEqual(
+      hits.map(({ request_id, messageId }) => [request_id, messageId]),
+      [
+        ['project', 'project'],
+        ['general', 'earlier'],
+      ],
+    );
+  }
+});
