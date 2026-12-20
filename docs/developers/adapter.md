@@ -55,6 +55,10 @@ DSH can receive a file as an ACP resource link. For a PNG added or dropped into 
 
 ## Interpret the result
 
+When the Codex app server exits, pending approvals and questions expire. Host tools still waiting for permission cannot start. If reconnection is enabled, another session can reconnect immediately while the adapter reads the remaining output from the old process.
+
+A matching `turn/completed` settles the turn with its final reply. Outside wake recovery, if standard output ends without that event or stays idle for 30 seconds after exit, the result is `unknown` with `runtime_connection_lost`. This idle limit applies only after exit. If the server exits with an unanswered interrupt request, the turn returns the same unknown result immediately.
+
 Claude Code can exit before the adapter reads its final reply. A complete result settles the turn as soon as the adapter reads it. If standard output ends without a result after dispatch, the outcome is `unknown` with `runtime_connection_lost`, even if standard error stays open. If standard output stays open and no result arrives, the idle timeout still applies (three minutes by default). You can also cancel the turn.
 
 A lost connection can leave the caller uncertain whether a tool produced a side effect. Preserve the session and run identity. Use the driver’s reconciliation capability if available. Repeating an instruction that may already have succeeded could perform it twice.

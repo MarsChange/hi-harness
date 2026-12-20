@@ -273,6 +273,7 @@ export class CodexDriver implements DriverPort {
     permission: true,
   };
   private transport: { rpc: Rpc; ready: Promise<void> };
+  private readonly draining = new Set<Rpc>();
   private reconnecting: Promise<void> | undefined;
   private transportGeneration = 0;
   private readonly attachments = new Map<
@@ -302,7 +303,8 @@ export class CodexDriver implements DriverPort {
       interrupted: boolean;
       changes: Map<string, Json>;
       appApprovals: Map<string, Promise<ApprovalDecision>>;
-      execution?: DriverExecution;
+      // Harness owns the approval IDs for host tools, unlike native RPC prompts.
+      execution?: DriverExecution & { denyPending?(): void };
       pauseTimeout(): void;
       resumeTimeout(): void;
       unknown(): void;
@@ -386,10 +388,12 @@ export class CodexDriver implements DriverPort {
           const request = userInputParams.parse(p);
           const run = this.activeRuns.get(request.threadId);
           if (!run?.execution || run.id !== request.turnId) throw new Error('Unbound user input');
+          const id = 'codex:' + String(message.id);
+          const stop = rpc.onExit(() => run.execution?.expireUserInput(id));
           run.pauseTimeout();
           try {
             const answers = await run.execution.requestUserInput({
-              id: 'codex:' + String(message.id),
+              id,
               callId: request.itemId,
               questions: request.questions.map((q) => ({
                 id: q.id,
@@ -400,6 +404,7 @@ export class CodexDriver implements DriverPort {
             });
             return { answers };
           } finally {
+            stop();
             run.resumeTimeout();
           }
         }
@@ -413,11 +418,14 @@ export class CodexDriver implements DriverPort {
           if (!decision) {
             const execution = run.execution;
             decision = (async () => {
+              const id = 'codex:' + String(message.id);
+              const stop = rpc.onExit(() => execution.expireApproval(id));
               run.pauseTimeout();
               try {
                 if (await this.options.computerUseAllowed?.(app)) return 'allow';
+                if (rpc.closed) return 'deny';
                 return await execution.approve({
-                  id: 'codex:' + String(message.id),
+                  id,
                   source: 'native',
                   scope: 'run',
                   continuation: 'same-run',
@@ -432,6 +440,7 @@ export class CodexDriver implements DriverPort {
                   },
                 });
               } finally {
+                stop();
                 run.resumeTimeout();
               }
             })();
@@ -455,10 +464,12 @@ export class CodexDriver implements DriverPort {
             if (typeof p[key] === 'string') details[key] = p[key];
           if (message.method === 'item/fileChange/requestApproval')
             details.changes = run.changes.get(p.itemId) ?? [];
+          const id = 'codex:' + String(message.id);
+          const stop = rpc.onExit(() => run.execution?.expireApproval(id));
           run.pauseTimeout();
           try {
             const decision = await run.execution.approve({
-              id: 'codex:' + String(message.id),
+              id,
               source: 'native',
               scope: 'run',
               continuation: 'same-run',
@@ -476,6 +487,7 @@ export class CodexDriver implements DriverPort {
                     : 'decline',
             };
           } finally {
+            stop();
             run.resumeTimeout();
           }
         }
@@ -486,7 +498,9 @@ export class CodexDriver implements DriverPort {
         if (!invoke) throw new Error('Unbound tool request');
         try {
           const args = typeof p.arguments === 'string' ? JSON.parse(p.arguments) : p.arguments;
-          const result = await invoke(String(p.tool), args as Json, String(p.callId));
+          const result = await invoke(String(p.tool), args as Json, String(p.callId), () => {
+            if (rpc.closed) throw new Error('Native RPC disconnected');
+          });
           return {
             success: true,
             contentItems: [{ type: 'inputText', text: JSON.stringify(result) }],
@@ -527,6 +541,9 @@ export class CodexDriver implements DriverPort {
     processDiagnostics.subscribe(processSnapshot);
     rpc.onExit(() => {
       processDiagnostics.unsubscribe(processSnapshot);
+      for (const run of this.activeRuns.values()) {
+        if (run.rpc === rpc) run.execution?.denyPending?.();
+      }
       if (this.disposed) return;
       options.onConnectionLost?.();
     });
@@ -589,7 +606,11 @@ export class CodexDriver implements DriverPort {
     else if (this.rpc.closed) {
       const previous = this.rpc;
       const work = (async () => {
-        await previous.dispose();
+        // A different session can reconnect while the old turn still has output.
+        if (previous.draining) {
+          this.draining.add(previous);
+          previous.onDrained(() => this.draining.delete(previous));
+        } else await previous.dispose();
         if (this.disposed) throw new Error('Codex disposed');
         this.transport = this.openTransport();
         const { rpc, ready } = this.transport;
@@ -1557,7 +1578,7 @@ export class CodexDriver implements DriverPort {
       changes: new Map<string, Json>(),
       appApprovals: new Map<string, Promise<ApprovalDecision>>(),
       ...(execution ? { execution } : {}),
-      unknown: () => unknown(),
+      unknown: () => unknown(rpc.closed ? 'runtime_connection_lost' : 'runtime_timeout'),
       pauseTimeout() {
         if (accepted) return;
         if (pendingApprovals++ === 0) {
@@ -1601,7 +1622,7 @@ export class CodexDriver implements DriverPort {
       lastObserved = now;
       return now < recoveryUntil;
     }
-    const stopExit = rpc.onExit(() => {
+    const stopDrain = rpc.onDrained(() => {
       disconnected = true;
       if (!turnId || !recovering()) unknown('runtime_connection_lost');
     });
@@ -1625,7 +1646,7 @@ export class CodexDriver implements DriverPort {
         }
         return;
       }
-      if (!turnId || inspecting || ended) return;
+      if (!turnId || inspecting || ended || rpc.draining) return;
       inspecting = true;
       void this.inspectTurn(
         nativeId,
@@ -1637,7 +1658,7 @@ export class CodexDriver implements DriverPort {
           !this.disposed,
       ).then((result) => {
         inspecting = false;
-        if (ended || result.status === 'unknown') return;
+        if (ended || rpc.draining || result.status === 'unknown') return;
         if (result.status === 'completed' && result.text)
           execution?.emit({
             type: 'text.replace',
@@ -1859,7 +1880,7 @@ export class CodexDriver implements DriverPort {
       clearInterval(wakeCheck);
       clearTimeout(timer);
       stop();
-      stopExit();
+      stopDrain();
       signal?.removeEventListener('abort', abort);
       this.tools.delete(nativeId);
       this.activeRuns.delete(nativeId);
@@ -1929,7 +1950,10 @@ export class CodexDriver implements DriverPort {
     this.disposing ??= (async () => {
       this.disposed = true;
       try {
-        await this.rpc.dispose();
+        await Promise.all([
+          this.rpc.dispose(),
+          ...Array.from(this.draining, (rpc) => rpc.dispose()),
+        ]);
       } finally {
         await this.options.shellEnvironment?.dispose();
       }
