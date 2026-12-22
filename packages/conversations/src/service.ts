@@ -1709,6 +1709,7 @@ export function createManagedConversationService(
           reason:
             preparationReason === unconfirmedExecution ||
             preparationReason === 'runtime_session_busy' ||
+            preparationReason === 'runtime_session_validation_unavailable' ||
             preparationReason === backgroundExpired
               ? preparationReason
               : error instanceof Error && error.message === preparationTimeout

@@ -26,6 +26,10 @@ Driver selection makes a runtime available for configuration. Its live capabilit
 
 See the [v1.2.0 driver list](https://github.com/hi-harness/hi-harness/blob/v1.2.0/distributions/public/harness.build.json). For a custom build, check `distributions/public/harness.build.json` in your checkout.
 
+## WorkBuddy
+
+The WorkBuddy driver (`packages/harness-driver-workbuddy`) uses a compatible HTTP ACP CLI. The Runtime checks its managed installation, the WorkBuddy desktop bundle and commands on the host PATH. Discovery checks the protocol and Chinese sign-in method without starting login. If the CLI lacks the requested `auto` or `fullAccess` mode, the driver requires `default` and handles approval requests through the host. The driver checks the effective mode again before sending a prompt. If the CLI cannot confirm a mode change, the turn stops. Use a private, single-account Runtime with local management access. The CLI owns its sign-in and native sessions. See [Set up WorkBuddy](../guides/runtime-model.md#workbuddy).
+
 ## Antigravity and Gemini CLI credentials
 
 **Development builds** from `main` add the Gemini CLI driver (`packages/harness-driver-gemini`) and support separate saved keys for Antigravity and Gemini CLI. In v1.2.0, Antigravity uses the existing CLI sign-in.

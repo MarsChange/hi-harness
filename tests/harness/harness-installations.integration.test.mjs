@@ -12,6 +12,7 @@ import {
   createHarnessInstallations,
   probeHarness,
   probeHarnessVersion,
+  workBuddySource,
 } from '../../apps/runtime-service/dist/install/harness-tools.js';
 import {
   applyGeminiAuthEnvironment,
@@ -20,6 +21,7 @@ import {
   saveGeminiApiKey,
   geminiLaunch,
 } from '../../apps/runtime-service/dist/install/gemini-setup.js';
+import { createWorkBuddySetupManager } from '../../apps/runtime-service/dist/install/workbuddy-setup.js';
 import { provisionBundledCodex } from '../../apps/runtime-service/dist/install/codex.js';
 import { piCli } from '../fixtures/pi-cli.mjs';
 import { cliFixture, cliName } from '../support/cli-fixture.mjs';
@@ -341,6 +343,238 @@ test(
   },
 );
 
+function workBuddyScript(dir, scenario, version) {
+  const fixture = new URL(
+    '../../packages/harness-driver-workbuddy/tests/fixtures/codebuddy.mjs',
+    import.meta.url,
+  );
+  return `
+    if (process.argv.includes('--version')) {
+      console.log(${JSON.stringify(version)});
+      process.exit(0);
+    }
+    process.argv.splice(2, 0, ${JSON.stringify(dir)}, ${JSON.stringify(scenario)});
+    void import(${JSON.stringify(fixture.href)});
+  `;
+}
+
+test('WorkBuddy discovers previous managed versions and verifies domestic login support without signing in', async (t) => {
+  const dir = await temporary(t);
+  const script = join(
+    dir,
+    'harnesses/tools/workbuddy-2.191.3-managed/node_modules/@tencent-ai/codebuddy-code/bin/codebuddy',
+  );
+  await mkdir(dirname(script), { recursive: true });
+  const entry = { command: process.execPath, args: [script] };
+  await writeFile(script, "console.log('2.191.3')");
+  assert.equal(await probeHarness('workbuddy', entry), undefined);
+  await writeFile(script, workBuddyScript(dir, 'international', '2.191.3'));
+  assert.equal(await probeHarness('workbuddy', entry), undefined);
+  await writeFile(script, workBuddyScript(dir, 'login-npm', '2.191.3'));
+  const manager = createHarnessInstallations(dir, dir);
+  const expected = { ...entry, version: '2.191.3' };
+  assert.deepEqual(await manager.discover('workbuddy', true), expected);
+  assert.equal(await readFile(join(dir, 'methods'), 'utf8'), 'initialize\ninitialize\n');
+});
+
+test('WorkBuddy cancels only the active npm transfer and never publishes the partial release', async (t) => {
+  const dir = await temporary(t);
+  const npmCli = join(dir, 'npm-cli.cjs');
+  await writeFile(
+    npmCli,
+    `
+    process.send({ type: 'download', received: 2048, remaining: 6144, platform: false });
+    setTimeout(() => process.exit(1), 10000);
+  `,
+  );
+  const manager = createHarnessInstallations(dir, dir, {}, { npmCli });
+  const cancelled = assert.rejects(manager.install('workbuddy'), /harness_install_cancelled/);
+  await t.waitFor(() => assert.equal(manager.progress()[0]?.cancellable, true));
+  const attempt = manager.progress()[0];
+  assert.equal(attempt.phase, 'downloading');
+  assert.equal(attempt.download.receivedBytes, 2048);
+  assert.equal(await manager.cancelInstall('workbuddy', 'stale'), false);
+  assert.equal(await manager.cancelInstall('workbuddy', attempt.attemptId), true);
+  await cancelled;
+  assert.equal(manager.progress()[0].phase, 'cancelled');
+  await assert.rejects(stat(join(dir, 'harnesses/tools/workbuddy-releases.json')), {
+    code: 'ENOENT',
+  });
+});
+
+test('WorkBuddy resolves npm latest on each install and keeps the working CLI if the next release fails its probe', async (t) => {
+  const dir = await temporary(t);
+  const npmCli = join(dir, 'npm-cli.cjs');
+  const tag = join(dir, 'latest');
+  const calls = join(dir, 'installs');
+  await writeFile(
+    npmCli,
+    `
+    const fs = require('node:fs');
+    const path = require('node:path');
+    const args = process.argv.slice(2);
+    require('node:assert/strict').equal(args[0], 'install');
+    fs.appendFileSync(${JSON.stringify(calls)}, args.at(-1) + '\\n');
+    const bin = path.join(args[args.indexOf('--prefix') + 1], 'node_modules/@tencent-ai/codebuddy-code/bin');
+    fs.mkdirSync(bin, { recursive: true });
+    fs.copyFileSync(${JSON.stringify(tag)}, path.join(bin, 'codebuddy'));
+  `,
+  );
+  const manager = createHarnessInstallations(dir, dir, {}, { npmCli });
+  await writeFile(tag, workBuddyScript(dir, 'login-npm', '2.191.3'));
+  const install = () => manager.install('workbuddy');
+  const plan = manager.installPlans().workbuddy;
+  assert.equal(plan.version, undefined);
+  assert.equal(plan.privateNode, false);
+  const firstInstall = install();
+  const attempt = manager.progress()[0];
+  assert.equal(attempt.kind, 'workbuddy');
+  assert.equal(attempt.phase, 'preparing');
+  const [first, concurrent] = await Promise.all([firstInstall, install()]);
+  assert.deepEqual(manager.progress(), [{ ...attempt, phase: 'succeeded' }]);
+  assert.equal(first.version, '2.191.3');
+  assert.deepEqual(concurrent, first);
+  await writeFile(tag, workBuddyScript(dir, 'login-npm', '2.192.0'));
+  assert.deepEqual(await manager.discover('workbuddy'), first);
+  const updated = await install();
+  assert.equal(updated.version, '2.192.0');
+  assert.deepEqual(
+    await createHarnessInstallations(dir, dir).findWorkBuddySource(workBuddySource(first)),
+    first,
+  );
+  assert.deepEqual(await install(), updated);
+  await writeFile(
+    tag,
+    "if (!__dirname.includes('.download-')) process.exit(1);" +
+      workBuddyScript(dir, 'login-npm', '2.193.0'),
+  );
+  await assert.rejects(install(), /harness_install_probe_failed/);
+  assert.equal(manager.progress()[0].phase, 'failed');
+  assert.equal(manager.progress()[0].errorCode, 'harness_install_probe_failed');
+  assert.deepEqual(await manager.discover('workbuddy'), updated);
+  assert.equal(await probeHarness('workbuddy', updated), updated.version);
+  await writeFile(tag, workBuddyScript(dir, 'international', '3.0.0'));
+  await assert.rejects(install(), /harness_install_probe_failed/);
+  assert.deepEqual(await createHarnessInstallations(dir, dir).discover('workbuddy'), updated);
+  assert.equal(await readFile(calls, 'utf8'), '@tencent-ai/codebuddy-code@latest\n'.repeat(5));
+});
+
+async function blockedWorkBuddyProbe(t) {
+  const dir = await temporary(t);
+  const path = join(
+    dir,
+    'harnesses/tools/workbuddy-latest-managed/node_modules/@tencent-ai/codebuddy-code/bin/codebuddy',
+  );
+  await mkdir(dirname(path), { recursive: true });
+  const ready = join(dir, 'started');
+  const release = join(dir, 'release');
+  await writeFile(
+    path,
+    `
+    if(process.argv.includes('--version')) {
+      const fs = require('node:fs');
+      fs.writeFileSync(${JSON.stringify(ready)},'');
+      const until = Date.now()+3500;
+      while (!fs.existsSync(${JSON.stringify(release)}) && Date.now()<until) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)),0,0,20);
+    }
+  ` + workBuddyScript(dir, 'normal', '2.190.0'),
+  );
+  const manager = createHarnessInstallations(dir, dir);
+  const source = workBuddySource({ command: process.execPath, args: [path] });
+  return {
+    manager,
+    source,
+    async replace() {
+      await t.waitFor(() => stat(ready));
+      await writeFile(path, workBuddyScript(dir, 'normal', '2.191.0'));
+    },
+    release: () => writeFile(release, ''),
+  };
+}
+
+test('WorkBuddy in-flight status returns the new script revision and preserves its cached probe', async (t) => {
+  const { manager, replace, release } = await blockedWorkBuddyProbe(t);
+  const old = manager.discover('workbuddy', true);
+  try {
+    await replace();
+    assert.equal((await manager.discover('workbuddy', true)).version, '2.191.0');
+  } finally {
+    await release();
+  }
+  assert.equal((await old)?.version, '2.191.0');
+  assert.equal((await manager.discover('workbuddy', true)).version, '2.191.0');
+});
+
+test('WorkBuddy rechecks the original session source when its script changes mid-probe', async (t) => {
+  const { manager, source, replace, release } = await blockedWorkBuddyProbe(t);
+  const pending = manager.findWorkBuddySource(source);
+  try {
+    await replace();
+  } finally {
+    await release();
+  }
+  const current = await pending;
+  assert.equal(current?.version, '2.191.0');
+  assert.equal(workBuddySource(current), source);
+});
+
+test('WorkBuddy cancellation stops a superseded status probe without returning a replacement', async (t) => {
+  const { manager, replace, release } = await blockedWorkBuddyProbe(t);
+  const controller = new AbortController();
+  const pending = manager.discover('workbuddy', true, controller.signal);
+  try {
+    await replace();
+    controller.abort();
+    assert.equal(await pending, undefined);
+  } finally {
+    await release();
+  }
+  assert.equal((await manager.discover('workbuddy', true)).version, '2.191.0');
+});
+
+test('WorkBuddy setup rechecks existing credentials without login and discards a superseded login', async (t) => {
+  const dir = await temporary(t);
+  const script = fileURLToPath(
+    new URL(
+      '../../packages/harness-driver-workbuddy/tests/fixtures/codebuddy.mjs',
+      import.meta.url,
+    ),
+  );
+  let scenario = 'partial';
+  let invalidations = 0;
+  const manager = () => {
+    const setup = createWorkBuddySetupManager({
+      localRuntime: true,
+      discover: async () => ({
+        command: process.execPath,
+        args: [script, dir, scenario],
+        version: '2.191.0',
+      }),
+      invalidate: async () => {
+        invalidations++;
+      },
+    });
+    t.after(() => setup.dispose());
+    return setup;
+  };
+  const setup = manager();
+  assert.equal((await setup.start()).status, 'completed');
+  assert.equal((await manager().status()).modelReady, true);
+  scenario = 'login-wait';
+  assert.equal((await setup.status()).modelReady, false);
+  assert.ok(!(await readFile(join(dir, 'methods'), 'utf8')).includes('authenticate'));
+  assert.equal((await setup.start()).status, 'started');
+  scenario = 'login-npm';
+  const current = await setup.status();
+  assert.equal(current.modelReady, false);
+  assert.equal(current.actionPending, false);
+  assert.equal(invalidations, 1);
+  scenario = 'external';
+  assert.equal((await setup.start()).status, 'started');
+  await t.waitFor(async () => assert.equal((await setup.status()).modelReady, true));
+  assert.equal(invalidations, 2);
+});
+
 test('Antigravity discovery requires an ACP peer handshake', async (t) => {
   const dir = await temporary(t);
   const impostor = join(dir, cliName('agy'));
@@ -410,6 +644,7 @@ test('Claude Code prefers a working PATH entry and falls back to a verified mana
   assert.equal(early['claude-code'], true);
   assert.equal(typeof early.antigravity, 'boolean');
   assert.equal(typeof early.gemini, 'boolean');
+  assert.equal(typeof early.workbuddy, 'boolean');
   assert.deepEqual(early.installPlans, manager.installPlans());
   assert.equal(
     early.claudeCodeLoginCommand,

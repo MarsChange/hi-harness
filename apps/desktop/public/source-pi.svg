@@ -1,16 +1,5 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="560" height="560" fill="none" viewBox="0 0 560 560">
-  <style>
-    .mark {
-      fill: #111111;
-    }
-
-    @media (prefers-color-scheme: dark) {
-      .mark {
-        fill: #f6f6f6;
-      }
-    }
-  </style>
-  <path class="mark" d="M420 280H280V140H0V0H420V280Z"/>
-  <path class="mark" d="M560 560H420V280H560V560Z"/>
-  <path class="mark" d="M140 560H0V140H140V280H280V420H140V560Z"/>
+<svg fill="#000" fill-rule="evenodd" height="1em" style="flex:none;line-height:1" viewBox="0 0 24 24" width="1em" xmlns="http://www.w3.org/2000/svg">
+  <title>Pi</title>
+  <path clip-rule="evenodd" d="M1 1h16.5v11H12v5.5H6.5V23H1V1zm5.5 5.5V12H12V6.5H6.5z"/>
+  <path d="M17.5 12H23v11h-5.5V12z"/>
 </svg>

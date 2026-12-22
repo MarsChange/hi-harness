@@ -65,6 +65,7 @@ test('beginAgentScan batches /v1/runtime-profiles?view=selection and falls back 
     { kind: 'claude-code', desktopMain: undefined },
     { kind: 'antigravity', desktopMain: undefined },
     { kind: 'gemini', desktopMain: undefined },
+    { kind: 'workbuddy', desktopMain: undefined },
     { kind: 'dsh', desktopMain: undefined },
   ];
   const calls: Array<{

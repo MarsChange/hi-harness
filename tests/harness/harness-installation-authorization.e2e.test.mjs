@@ -218,6 +218,7 @@ test('zero-profile Runtime separates installation privileges from account-scoped
     'claude-code': false,
     antigravity: false,
     gemini: false,
+    workbuddy: false,
     dsh: false,
     canManage: false,
   });
@@ -234,12 +235,17 @@ test('zero-profile Runtime separates installation privileges from account-scoped
   assert.equal(probes.length, beforePoll);
   assert.equal((await request(member.token, '/opencode/setup')).status, 403);
   assert.equal((await request(member.token, '/gemini/setup')).status, 403);
+  assert.equal((await request(member.token, '/workbuddy/install/cancel', current)).status, 403);
+  assert.equal((await request(member.token, '/workbuddy/setup')).status, 403);
+  assert.equal((await request(member.token, '/workbuddy/configure', {})).status, 403);
+  assert.equal((await request(member.token, '/workbuddy/configure/cancel', {})).status, 403);
+  assert.equal((await request(admin.token, '/workbuddy/configure', {})).body.status, 'failed');
   assert.equal((await request(member.token, '/antigravity/setup')).status, 403);
   assert.equal(
     (await request(member.token, '/antigravity/configure', { clear: true })).status,
     403,
   );
-  for (const kind of ['dsh', 'claude-code']) {
+  for (const kind of ['dsh', 'claude-code', 'workbuddy']) {
     const before = probes.length;
     assert.deepEqual(await request(member.token, '/' + kind + '/status'), {
       status: 200,
@@ -550,22 +556,30 @@ test('signed-in employee keeps account scope; only an owned desktop can use its 
   assert.deepEqual(calls, ['pi', 'dsh', 'claude-code']);
 });
 
-test('the desktop proxy supports Antigravity setup and Claude Code installation and recheck', async (t) => {
+test('the desktop proxy supports Antigravity setup and WorkBuddy and Claude Code installation and recheck', async (t) => {
   const admin = localAccount('operator', true);
   const member = localAccount('member');
   let antigravityInstalled = false;
+  let workBuddyInstalled = false;
+  const workBuddyEntry = { command: process.execPath, args: ['codebuddy'], version: '2.191.3' };
   let claudeInstalled = false;
   const claudeEntry = { command: "/test/Ada's tools/claude.exe", args: [], version: '2.1.348' };
   const installations = {
+    cancelInstall: async (kind, attemptId) => kind === 'workbuddy' && attemptId === 'download-id',
     discover: async (kind) => {
       if (kind === 'codex') return { command: '/test/codex', args: [], version: '1.0.0' };
       if (kind === 'antigravity' && antigravityInstalled)
         return { command: '/test/agy', args: [], version: '1.5.26' };
       if (kind === 'claude-code' && claudeInstalled) return claudeEntry;
+      if (kind === 'workbuddy' && workBuddyInstalled) return workBuddyEntry;
       return undefined;
     },
     install: async (kind) => {
       if (kind === 'antigravity') antigravityInstalled = true;
+      if (kind === 'workbuddy') {
+        workBuddyInstalled = true;
+        return workBuddyEntry;
+      }
       if (kind === 'claude-code') {
         claudeInstalled = true;
         return claudeEntry;
@@ -635,6 +649,13 @@ test('the desktop proxy supports Antigravity setup and Claude Code installation 
     },
   });
   const setup = await client.harnessSetupStatus('antigravity');
+  assert.equal((await request(member.token, '/workbuddy/install', {})).status, 403);
+  assert.equal((await client.harnessInstallation('workbuddy')).workbuddy, false);
+  await client.cancelHarnessInstall('workbuddy', 'download-id');
+  assert.deepEqual(await client.installHarness('workbuddy'), { version: '2.191.3' });
+  assert.equal((await client.harnessInstallation('workbuddy')).workbuddy, true);
+  assert.equal((await client.harnessSetupStatus('workbuddy')).localRuntime, false);
+  assert.equal((await client.startWorkBuddyLogin()).status, 'failed');
   assert.equal(setup.kind, 'antigravity');
   assert.equal(setup.installed, true);
   const cleared = await client.configureGemini({ clear: true }, 'antigravity');

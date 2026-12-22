@@ -18,6 +18,12 @@ For `antigravity` and `gemini`, the Client SDK reads settings with `GET /v1/harn
 
 If `savedCredentialUnreadable` is true, the CLI can use its native sign-in. Ask the administrator to reset the saved key with `{ "clear": true }` before replacing it.
 
+## Sign in to WorkBuddy
+
+Check `GET /v1/harness-installations/workbuddy/status`. To install or update the CLI, a local administrator can call `POST /v1/harness-installations/workbuddy/install` or `installHarness('workbuddy')` in the Client SDK. Each install resolves the npm `latest` tag and returns the verified CLI version. Status checks never trigger updates. The service verifies the installed entry in its final location before activating it. A failed update leaves the previous entry selected. Start Chinese site sign-in separately with `POST /v1/harness-installations/workbuddy/configure`. The Client SDK exposes `startWorkBuddyLogin()`. An existing login returns `completed` after model discovery. For `started`, show the returned `authorizationUrl` as a browser link and poll `harnessSetupStatus('workbuddy')` until `actionPending` clears. Keep the URL out of logs and persistent storage. Use `cancelWorkBuddyLogin()` to stop the pending login. Setup status belongs to the current CLI entry. Reading status after a restart checks existing credentials without opening a login page. If the saved session cannot be verified, the chat reports `runtime_session_validation_unavailable` and the service withholds the prompt.
+
+The service starts the detected CLI on password-protected loopback HTTP. The driver uses ACP `session/load` for a saved native session and checks model and reasoning updates before sending a prompt. A failed load propagates to the caller. The driver never resends a prompt after losing the connection.
+
 ## Send images with a chat message
 
 The Gateway resolves uploaded attachment IDs on the Runtime host. The conversation queue selects attachments from the current user message and any held user messages being sent for the first time. Restoring history, quoting a message or recovering a missing reply keeps the text without reopening earlier attachments. For example, after a restart you can ask about a previous answer even if an old screenshot was deleted. Attach the image again if you want the model to inspect its pixels.

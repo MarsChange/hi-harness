@@ -4608,6 +4608,12 @@ dialog > [data-slot='toast-region'] [data-slot='toast'] {
   height: 28px;
   object-fit: contain;
 }
+.channel-logo:has(> img[src$='/source-pi.svg']) {
+  background: var(--surface);
+}
+:root:is(.dark, [data-theme='dark']) img[src$='/source-pi.svg'] {
+  filter: invert(1);
+}
 .channel-description {
   display: block;
   font-size: 14px;

@@ -7,6 +7,7 @@ const runtimeLabels: Readonly<Record<string, string>> = {
   antigravity: 'Antigravity',
   gemini: 'Gemini CLI',
   dsh: 'DeepSeek Harness',
+  workbuddy: 'WorkBuddy',
 };
 
 /**

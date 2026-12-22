@@ -12,6 +12,7 @@ import {
   latestPluginRelease,
 } from '../install/harness-tools.js';
 import { runPluginCommandFromChat } from '../plugins/install-command.js';
+import { createWorkBuddySetupManager } from '../install/workbuddy-setup.js';
 import { createDshSetupManager } from '../install/dsh-setup.js';
 import { createGeminiSetupManager } from '../install/gemini-setup.js';
 import { builtInIdeas } from '../plugins/ideas.js';
@@ -677,6 +678,20 @@ async function startWithProvider(
   const privateGatewayLocal =
     !config.gateway.publicUrl &&
     ['localhost', '127.0.0.1', '::1'].includes(config.gateway.host ?? '127.0.0.1');
+  // Direct and Hub are separate listeners. Only a private, single-owner base Gateway
+  // can authorize use of the service host's files.
+  const hostOwner =
+    privateGatewayLocal &&
+    !dependencies.authenticate &&
+    config.accounts.length === 1 &&
+    config.accounts[0]?.manageHarnesses === true
+      ? config.accounts[0]
+      : undefined;
+  // Keep use of host credentials and history restricted to the configured local identity.
+  async function canUseHostHistory(scope: DataScope) {
+    if (!hostOwner || hostOwner.tenantId !== scope.tenantId) return false;
+    return (await activeLocalAccount(hostOwner)).accountId === scope.accountId;
+  }
   const canManageHost = async (credential: string): Promise<boolean> => {
     if (dependencies.authenticate) return false;
     return config.accounts.some(
@@ -1324,6 +1339,7 @@ async function startWithProvider(
             ? { harnessInstallations: dependencies.harnessInstallations }
             : {}),
           geminiDataRoot: config.storage.dataRoot,
+          useHostCredentials: canUseHostHistory,
           backgroundSubagentRecovery:
             dependencies.backgroundSubagentRecovery === true ||
             dependencies.deferBackgroundStartup === true,
@@ -2813,20 +2829,6 @@ async function startWithProvider(
       },
     });
     let stopping: Promise<void> | undefined;
-    // Direct and Hub are separate listeners. Only a private, single-owner base Gateway
-    // can authorize use of the service host's files.
-    const hostOwner =
-      privateGatewayLocal &&
-      !dependencies.authenticate &&
-      config.accounts.length === 1 &&
-      config.accounts[0]?.manageHarnesses === true
-        ? config.accounts[0]
-        : undefined;
-    // Keep use of OpenCode credentials restricted to the configured local identity.
-    async function canUseHostHistory(scope: DataScope) {
-      if (!hostOwner || hostOwner.tenantId !== scope.tenantId) return false;
-      return (await activeLocalAccount(hostOwner)).accountId === scope.accountId;
-    }
     async function canReferenceHostFiles(request: RequestContext) {
       const { scope, principalId } = request;
       if (!hostOwner || principalId !== scope.accountId || request.delegationRef) return false;
@@ -2875,6 +2877,15 @@ async function startWithProvider(
       config.gateway.host === '127.0.0.1' ||
       config.gateway.host === 'localhost' ||
       config.gateway.host === '::1';
+    const workBuddySetup =
+      installs &&
+      createWorkBuddySetupManager({
+        discover: () => installs.discover('workbuddy'),
+        localRuntime: !!hostOwner,
+        invalidate: async () => {
+          await nativeRuntime?.runtimes.invalidateManagedCredentials('workbuddy');
+        },
+      });
     const dshSetup =
       installs &&
       createDshSetupManager({
@@ -2921,10 +2932,22 @@ async function startWithProvider(
             status.installPlans = installs.installPlans();
           await Promise.all(
             kinds.map(async (kind) => {
-              const entry = await installs.discover(kind, true);
+              let entry;
+              try {
+                entry = await installs.discover(kind, true);
+              } catch (error) {
+                if (!requestedKind && kind === 'workbuddy' && error instanceof ApplicationError) {
+                  status[kind] = false;
+                  return;
+                }
+                throw error;
+              }
               if (
                 requestedKind &&
-                (kind === 'dsh' || kind === 'claude-code' || kind === 'opencode')
+                (kind === 'workbuddy' ||
+                  kind === 'dsh' ||
+                  kind === 'claude-code' ||
+                  kind === 'opencode')
               )
                 await nativeRuntime?.runtimes.invalidateManagedEntry(
                   kind,
@@ -2949,7 +2972,7 @@ async function startWithProvider(
         async install(kind) {
           const before = kind === 'codex' ? await installs.discover(kind) : undefined;
           const entry = await installs.install(kind);
-          if (kind === 'claude-code')
+          if (kind === 'claude-code' || kind === 'workbuddy')
             await nativeRuntime?.runtimes.invalidateManagedEntry(
               kind,
               await acpEntryIdentity(entry),
@@ -2989,11 +3012,15 @@ async function startWithProvider(
           },
         }),
         setupStatus: (kind, canManage) =>
-          kind === 'dsh'
-            ? dshSetup!.status(kind, canManage)
-            : keySetups[kind]!.status(kind, canManage),
-        startConfigure: () => dshSetup!.startDshConfigure(true),
-        cancelConfigure: () => dshSetup!.cancelDshConfigure(true),
+          kind === 'workbuddy'
+            ? workBuddySetup!.status()
+            : kind === 'dsh'
+              ? dshSetup!.status(kind, canManage)
+              : keySetups[kind]!.status(kind, canManage),
+        startConfigure: (kind) =>
+          kind === 'workbuddy' ? workBuddySetup!.start() : dshSetup!.startDshConfigure(true),
+        cancelConfigure: (kind) =>
+          kind === 'workbuddy' ? workBuddySetup!.cancel() : dshSetup!.cancelDshConfigure(true),
         configureGemini: (input, kind) => keySetups[kind]!.configure(input, true),
       };
     const { sidechatTitleSettings, outputReviewModels } =
@@ -3494,6 +3521,7 @@ async function startWithProvider(
           for (const [stage, close] of [
             ['mobile_reminders', () => reminders.close()],
             ['external_login', () => externalLogin?.close()],
+            ['workbuddy_setup', () => workBuddySetup?.dispose()],
             ['dsh_setup', () => dshSetup?.dispose()],
             ['browser_companion', () => browserConnection?.close() ?? Promise.resolve()],
             ['hub_access', () => remoteAccessManager?.close() ?? Promise.resolve()],

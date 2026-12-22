@@ -1,3 +1,4 @@
+import { WorkBuddySetup } from '../harnesses/workbuddy-setup.js';
 import { warnOnboardingStyle } from '../settings/assistant-style.js';
 import { Button } from '@heroui/react/button';
 import { FeedbackToast } from '../../ui/result-toast.js';
@@ -100,7 +101,13 @@ type AgentScan = {
 // The selection catalog includes default profiles even when the CLI is missing.
 // Probe these profiles directly so a working custom command also remains selectable.
 function needsProfileProbe(kind: RuntimeKind) {
-  return kind === 'dsh' || kind === 'claude-code' || kind === 'gemini' || kind === 'antigravity';
+  return (
+    kind === 'dsh' ||
+    kind === 'claude-code' ||
+    kind === 'gemini' ||
+    kind === 'antigravity' ||
+    kind === 'workbuddy'
+  );
 }
 
 export function scanSelectionProfiles(
@@ -457,7 +464,7 @@ function AgentSelection({
       }
     | undefined
   >(scan.current?.codexResult);
-  const [drawer, setDrawer] = useState<'codex' | 'claude-code'>();
+  const [drawer, setDrawer] = useState<'codex' | 'claude-code' | 'workbuddy'>();
   const [more, setMore] = useState(false);
   const [query, setQuery] = useState('');
   const input = useRef<HTMLInputElement>(null);
@@ -637,17 +644,7 @@ function AgentSelection({
           if (current()) setInstalled(detected);
         } catch {
           if (!current()) return;
-          setUnverified((previous) => [
-            ...previous,
-            'pi',
-            'codex',
-            'openclaw',
-            'opencode',
-            'antigravity',
-            'gemini',
-            'claude-code',
-            'dsh',
-          ]);
+          setUnverified((previous) => [...previous, ...runtimeDisplayOrder]);
         } finally {
           if (current()) setDetectionPending(false);
         }
@@ -713,8 +710,8 @@ function AgentSelection({
       if (desktopIdentity() !== identity) return;
       setMore(false);
       setQuery('');
-      if (kind === 'claude-code' && !wasInstalled) {
-        setDrawer('claude-code');
+      if ((kind === 'claude-code' || kind === 'workbuddy') && !wasInstalled) {
+        setDrawer(kind);
         setInstalled((current) => {
           if (current[kind] !== false) return current;
           const next = { ...current };
@@ -915,7 +912,9 @@ function AgentSelection({
         !missing &&
         !repair &&
         ((nativeCodex && !!codex && codex.state !== 'missing') ||
-          (kind === 'claude-code' && installed[kind] === true && !!installed.canManage));
+          ((kind === 'claude-code' || kind === 'workbuddy') &&
+            installed[kind] === true &&
+            !!installed.canManage));
       const expanded = configurable && drawer === kind && !checking && !pending;
       function statusText() {
         if (progress) return setupLabel(progress);
@@ -955,7 +954,10 @@ function AgentSelection({
           else void connect(kind);
         } else if (signIn && windowsCliLogin) {
           void configureCodex('login');
-        } else if (configurable && (kind === 'claude-code' || kind === 'codex')) {
+        } else if (
+          configurable &&
+          (kind === 'claude-code' || kind === 'codex' || kind === 'workbuddy')
+        ) {
           setDrawer(expanded ? undefined : kind);
         } else if (canConnect) void connect(kind);
       }
@@ -1042,6 +1044,8 @@ function AgentSelection({
                   )}
                   {codex.state === 'failed' && codex.detail && <p>{codex.detail}</p>}
                 </>
+              ) : kind === 'workbuddy' ? (
+                <WorkBuddySetup disabled={blocked} ready={!!item} onRefreshed={recheck} />
               ) : (
                 <>
                   <p>{t('settings.harnessSettings.claudeCodeSignIn')}</p>

@@ -10,6 +10,7 @@ import deepseek from '../../assets/runtime/deepseek.png';
 import gemini from '../../assets/runtime/gemini.png';
 import openclaw from '../../assets/runtime/openclaw.png';
 import pi from '../../assets/runtime/pi.png';
+import workbuddy from '../../assets/runtime/workbuddy.png';
 
 // Raster variants of the desktop source-* marks, sized for a 3x display.
 const icons: Record<string, ImageSourcePropType> = {
@@ -21,6 +22,7 @@ const icons: Record<string, ImageSourcePropType> = {
   gemini,
   openclaw,
   pi,
+  workbuddy,
 };
 
 export function RuntimeIcon({

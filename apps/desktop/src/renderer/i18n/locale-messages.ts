@@ -1432,6 +1432,13 @@ export const zhCN = {
   'settings.harnessSettings.needsSetup': '待设置',
   'settings.harnessSettings.usesYourConfiguredAntigravity':
     '使用服务主机上的 Antigravity CLI（agy），可用已有登录或 Gemini API Key。',
+  'settings.harnessSettings.workBuddyDescription':
+    '可使用 WorkBuddy 自带的 CLI，或安装腾讯 CodeBuddy CLI。首次登录可在浏览器中使用微信扫码。',
+  'settings.harnessSettings.workBuddyVerify': '检查登录状态',
+  'settings.harnessSettings.workBuddyLogin': '登录 WorkBuddy',
+  'settings.harnessSettings.workBuddyOpen': '打开登录页面',
+  'settings.harnessSettings.workBuddyFailed': '未能连接 WorkBuddy。请检查安装和登录状态后重试。',
+  'settings.harnessSettings.workBuddyLocal': '请在本机的单用户 Runtime 中登录 WorkBuddy。',
   'settings.harnessSettings.usesYourConfiguredGemini':
     '使用本机已安装的 Gemini CLI（gemini）及其账号或 API Key 模型。',
   'settings.harnessSettings.cliInstalled': '{runtime} CLI 已安装。',
@@ -3181,6 +3188,14 @@ export const zhCN = {
   'desktop.chat.rateLimit': '模型请求受到限流，请稍后重试或换一个模型',
   'desktop.chat.contextLength': '会话内容超出模型容量，请缩短输入或换一个模型',
   'desktop.chat.modelUnavailable': '模型服务暂时不可用，请稍后重试或换一个模型',
+  'desktop.chat.workBuddyAuth': '请在「设置 → Runtime → WorkBuddy」中重新登录。',
+  'desktop.chat.workBuddyHistory':
+    '无法恢复 WorkBuddy 原会话。请切回原账号、工作目录和 CLI 后重试，或新建旁聊。这里的消息仍会保留。',
+  'desktop.chat.workBuddySetup':
+    '请在「设置 → Runtime → WorkBuddy」中检查安装、登录状态和所选模型。',
+  'desktop.chat.workBuddyModel': 'WorkBuddy 未接受当前请求。请选择可用的模型和推理强度后再试。',
+  'desktop.chat.workBuddyLost':
+    '与 WorkBuddy 的连接中断。请先检查工具是否已经执行，再决定是否重试。',
   'desktop.chat.preparationFailed': '执行准备失败，请检查执行器和模型配置',
   'desktop.chat.deadlineMissed': '后台任务已错过启动时间，本次已跳过',
   'desktop.chat.codexBusy': '原会话仍被 Codex 占用，消息未发送。请释放原会话后重新发送。',
@@ -3581,6 +3596,8 @@ export const zhCN = {
   'settings.runtime.claude-code': '沿用已有的 Claude 账号，或在终端登录。',
   'settings.runtime.pi': '使用已配置的模型，也可以添加新模型。',
   'settings.runtime.openclaw': '安装后连接 OpenClaw 网关。',
+  'settings.runtime.workBuddyVendor': '腾讯',
+  'settings.runtime.workbuddy': '安装腾讯 CodeBuddy CLI，使用微信扫码登录 WorkBuddy。',
   'settings.runtime.gemini': '使用 Google 账号登录，或配置 API Key。',
   'settings.runtime.opencode': '连接服务主机上的 OpenCode，沿用已有凭据。',
   'settings.runtime.antigravity': '安装后使用 Google 账号登录。',
@@ -5600,6 +5617,15 @@ export const en = {
   'settings.harnessSettings.needsSetup': 'Needs setup',
   'settings.harnessSettings.usesYourConfiguredAntigravity':
     'Uses Antigravity CLI (agy) on the Runtime host with your existing sign-in or a Gemini API key.',
+  'settings.harnessSettings.workBuddyDescription':
+    'Use the CLI bundled with WorkBuddy or install Tencent CodeBuddy CLI. You can sign in with WeChat in your browser.',
+  'settings.harnessSettings.workBuddyVerify': 'Check sign-in',
+  'settings.harnessSettings.workBuddyLogin': 'Sign in to WorkBuddy',
+  'settings.harnessSettings.workBuddyOpen': 'Open sign-in page',
+  'settings.harnessSettings.workBuddyFailed':
+    'Could not connect to WorkBuddy. Check the installation and sign-in status, then try again.',
+  'settings.harnessSettings.workBuddyLocal':
+    'Sign in to WorkBuddy on a local, single-user Runtime.',
   'settings.harnessSettings.usesYourConfiguredGemini':
     'Uses your installed Gemini CLI (gemini) and account or API key models.',
   'settings.harnessSettings.cliInstalled': '{runtime} CLI is installed.',
@@ -7524,6 +7550,15 @@ export const en = {
     'The conversation exceeds the model’s context limit. Shorten the input or switch models.',
   'desktop.chat.modelUnavailable':
     'The model is temporarily unavailable. Try again later or choose another model.',
+  'desktop.chat.workBuddyAuth': 'Sign in again in Settings → Runtime → WorkBuddy.',
+  'desktop.chat.workBuddyHistory':
+    'WorkBuddy could not restore this session. Switch back to the original account, workspace and CLI, or start a new side chat. Your messages here are preserved.',
+  'desktop.chat.workBuddySetup':
+    'Check the installation, sign-in and selected model in Settings → Runtime → WorkBuddy.',
+  'desktop.chat.workBuddyModel':
+    'WorkBuddy could not accept this request. Choose an available model and reasoning level.',
+  'desktop.chat.workBuddyLost':
+    'WorkBuddy disconnected. Check whether the tool already ran before retrying.',
   'desktop.chat.preparationFailed':
     'Could not prepare the run. Check the runtime and model configuration.',
   'desktop.chat.deadlineMissed': 'The background task missed its scheduled start and was skipped.',
@@ -7944,6 +7979,9 @@ export const en = {
   'settings.runtime.claude-code': 'Use an existing Claude account or sign in from the terminal.',
   'settings.runtime.pi': 'Use an existing model or add a new one.',
   'settings.runtime.openclaw': 'Connect to the OpenClaw gateway after installation.',
+  'settings.runtime.workBuddyVendor': 'Tencent',
+  'settings.runtime.workbuddy':
+    'Install Tencent CodeBuddy CLI and sign in to WorkBuddy with WeChat.',
   'settings.runtime.gemini': 'Sign in with Google or configure an API key.',
   'settings.runtime.opencode':
     'Connect to OpenCode on the service host using your saved credentials.',

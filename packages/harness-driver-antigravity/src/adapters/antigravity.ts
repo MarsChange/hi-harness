@@ -4,7 +4,8 @@ import {
   extractAcpModels,
   fetchGeminiApiModels,
   findAcpModelConfig,
-  type AcpClient,
+  AcpClient,
+  type AcpConnection,
   type AcpInitializeResult,
   type AcpModeInfo,
   type AcpSessionResult,
@@ -68,7 +69,7 @@ export class AntigravityDriver extends AcpSessionDriver {
     // ACP authenticate persists the chosen method even when a later key check fails.
     const settings = await this.keySettings.prepare(options, this.requireAuthenticatedCatalog);
     try {
-      const started = await super.launchClient({ ...options, args: settings.args });
+      const started = await AcpClient.start({ ...options, args: settings.args });
       started.client.disposeOnClose(settings.close);
       return started;
     } catch (error) {
@@ -112,7 +113,7 @@ export class AntigravityDriver extends AcpSessionDriver {
   }
 
   protected override async applySessionMode(
-    client: AcpClient,
+    client: AcpConnection,
     nativeId: string,
     permission: Snapshot['permission'],
     availableModes?: readonly AcpModeInfo[],
@@ -136,7 +137,7 @@ export class AntigravityDriver extends AcpSessionDriver {
   protected override async resolveDiscoveredModels(
     created: AcpSessionResult,
     env: NodeJS.ProcessEnv,
-    client: AcpClient,
+    client: AcpConnection,
   ) {
     const models = extractAcpModels(created);
     const { models: catalog, cacheable } = await fetchGeminiApiModels(

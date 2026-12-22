@@ -119,7 +119,7 @@ function buildAcpPromptBlocks(
 }
 
 function trackPrompt(
-  client: AcpClient,
+  client: AcpConnection,
   sessionId: string,
   prompt: string | Record<string, unknown>[],
 ): ActivePrompt {
@@ -202,6 +202,8 @@ export interface AcpSessionResult {
 }
 
 export interface AcpStartOptions {
+  /** Available when opening a transport for a specific saved session. */
+  resumeId?: string;
   command: string;
   args: readonly string[];
   cwd: string;
@@ -229,6 +231,12 @@ export function asAcpRecord(value: unknown): Record<string, unknown> | undefined
     ? (value as Record<string, unknown>)
     : undefined;
 }
+
+/** Transport operations used by the session driver. */
+export type AcpConnection = Pick<
+  AcpClient,
+  'alive' | 'request' | 'notify' | 'stop' | 'onNotification' | 'onServerRequest'
+>;
 
 /** Stdio JSON-RPC 2.0 client shared by native ACP CLI drivers. */
 export class AcpClient {
@@ -630,7 +638,7 @@ export interface AcpSessionDriverOptions {
 }
 
 export interface AcpManagedSession {
-  client: AcpClient;
+  client: AcpConnection;
   bridge?: AcpMcpHttpBridge;
   snapshot: Snapshot;
   version: string;
@@ -894,7 +902,7 @@ export abstract class AcpSessionDriver implements DriverPort {
   protected async resolveDiscoveredModels(
     created: AcpSessionResult,
     _env: NodeJS.ProcessEnv,
-    _client: AcpClient,
+    _client: AcpConnection,
   ): Promise<{ models: HarnessModel[]; cacheable: boolean }> {
     const models = extractAcpModels(created);
     return { models, cacheable: models.length > 0 };
@@ -905,7 +913,7 @@ export abstract class AcpSessionDriver implements DriverPort {
   }
 
   protected async applySessionModel(
-    client: AcpClient,
+    client: AcpConnection,
     nativeId: string,
     modelId: string,
     modelConfigId?: string,
@@ -936,8 +944,24 @@ export abstract class AcpSessionDriver implements DriverPort {
     throw new Error('In-session model change unsupported');
   }
 
+  protected modelSelectionProperties(): Record<string, Json> {
+    return { id: { type: 'string' } };
+  }
+
+  protected async applySelection(
+    client: AcpConnection,
+    id: string,
+    selection: ModelSelection,
+    activeModelId: string | undefined,
+    configId: string | undefined,
+    preferConfigOption = false,
+  ) {
+    if (selection.id !== activeModelId)
+      await this.applySessionModel(client, id, selection.id, configId, preferConfigOption);
+  }
+
   protected async applySessionMode(
-    client: AcpClient,
+    client: AcpConnection,
     nativeId: string,
     permission: Snapshot['permission'],
     availableModes?: readonly AcpModeInfo[],
@@ -948,7 +972,9 @@ export abstract class AcpSessionDriver implements DriverPort {
     await client.request('session/set_mode', { sessionId: nativeId, modeId }, 15_000);
   }
 
-  protected launchClient(options: AcpStartOptions) {
+  protected launchClient(
+    options: AcpStartOptions,
+  ): Promise<{ client: AcpConnection; info: AcpInitializeResult }> {
     return AcpClient.start(options);
   }
 
@@ -956,8 +982,8 @@ export abstract class AcpSessionDriver implements DriverPort {
     cwd: string,
     sessionEnv?: Snapshot['env'],
     signal?: AbortSignal,
-    startContext: { hasTools?: boolean; modelId?: string } = {},
-  ): Promise<{ client: AcpClient; info: AcpInitializeResult; env: NodeJS.ProcessEnv }> {
+    startContext: { hasTools?: boolean; modelId?: string; resumeId?: string } = {},
+  ): Promise<{ client: AcpConnection; info: AcpInitializeResult; env: NodeJS.ProcessEnv }> {
     const command = this.options.command || this.defaultCommand;
     const args = this.buildStartArgs({
       hasTools: Boolean(startContext.hasTools),
@@ -965,6 +991,7 @@ export abstract class AcpSessionDriver implements DriverPort {
     });
     const env = await this.buildEnv(signal, sessionEnv, cwd);
     const started = await this.launchClient({
+      ...(startContext.resumeId ? { resumeId: startContext.resumeId } : {}),
       command,
       args,
       cwd,
@@ -1077,7 +1104,7 @@ export abstract class AcpSessionDriver implements DriverPort {
           scope: 'session',
           schema: {
             type: 'object',
-            properties: { id: { type: 'string' } },
+            properties: this.modelSelectionProperties(),
             required: ['id'],
             additionalProperties: false,
           },
@@ -1156,10 +1183,11 @@ export abstract class AcpSessionDriver implements DriverPort {
     const bridge = snapshot.tools.length
       ? await AcpMcpHttpBridge.start(snapshot.tools, this.mcpBridgeOptions())
       : undefined;
-    let client: AcpClient | undefined;
+    let client: AcpConnection | undefined;
     try {
       const started = await this.startClient(cwd, snapshot.env, undefined, {
         hasTools: Boolean(bridge),
+        ...(resumeId ? { resumeId } : {}),
         ...(targetModelId ? { modelId: targetModelId } : {}),
       });
       client = started.client;
@@ -1195,6 +1223,8 @@ export abstract class AcpSessionDriver implements DriverPort {
         params,
         30_000,
       );
+      if (resumeId && result.sessionId && resumeId !== result.sessionId)
+        throw new Error('ACP resume returned a different session ID');
       const nativeId = result.sessionId || resumeId;
       if (!nativeId) throw new Error(`${this.label} ACP returned no sessionId`);
 
@@ -1206,11 +1236,12 @@ export abstract class AcpSessionDriver implements DriverPort {
         ? result.models?.currentModelId
         : (modelConfig?.currentValue ?? result.models?.currentModelId ?? targetModelId);
       const initialModelId = activeModelId;
-      if (targetModelId && targetModelId !== activeModelId) {
-        await this.applySessionModel(
+      if (targetModelId) {
+        await this.applySelection(
           client,
           nativeId,
-          targetModelId,
+          snapshot.model ?? { id: targetModelId },
+          activeModelId,
           modelConfigId,
           !hasNativeModels && Boolean(modelConfigId),
         );
@@ -1295,9 +1326,15 @@ export abstract class AcpSessionDriver implements DriverPort {
     if (!session) throw new Error('Native session not found');
     if (session.quarantined) throw new Error(`${this.label} session retired after cancellation`);
     const target = model?.id ?? this.options.model ?? session.initialModelId;
-    if (target !== session.activeModelId) {
-      if (!target) throw new Error('In-session model change unsupported');
-      await this.applySessionModel(session.client, nativeId, target, session.modelConfigId);
+    if (!target && session.activeModelId) throw new Error('In-session model change unsupported');
+    if (target) {
+      await this.applySelection(
+        session.client,
+        nativeId,
+        model ?? { id: target },
+        session.activeModelId,
+        session.modelConfigId,
+      );
       session.activeModelId = target;
     }
     if (model) session.snapshot.model = model;
@@ -1532,11 +1569,12 @@ export abstract class AcpSessionDriver implements DriverPort {
 
     try {
       const targetModelId = session.snapshot.model?.id ?? this.options.model;
-      if (targetModelId && targetModelId !== session.activeModelId) {
-        await this.applySessionModel(
+      if (targetModelId) {
+        await this.applySelection(
           session.client,
           nativeId,
-          targetModelId,
+          session.snapshot.model ?? { id: targetModelId },
+          session.activeModelId,
           session.modelConfigId,
         );
         session.activeModelId = targetModelId;

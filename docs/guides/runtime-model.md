@@ -95,6 +95,16 @@ The following changes are available in builds from `main` after v1.2.0. These bu
 
 In **Settings → Runtime**, the current runtime is listed first, followed by runtimes ready to use and runtimes that need setup or are unavailable. Open a runtime row for its connection status and settings.
 
+### WorkBuddy
+
+During initial setup, search for **WorkBuddy** or **CodeBuddy**. Choose **Install** if the CLI is missing, or **Configure** to sign in with an existing installation. You can cancel an active download when the cancel button appears.
+
+1. Open **Settings → Runtime → WorkBuddy** on a local, single-account Runtime. If no compatible CLI is found, choose **Install**. Each installation fetches `@tencent-ai/codebuddy-code@latest` from npm. The Runtime checks the CLI in its final directory before switching versions. A failed update leaves the previous installation available.
+2. If the CLI needs authorization, choose **Sign in to WorkBuddy** and then **Open sign-in page**. You can scan the QR code with WeChat. The npm CLI opens the Chinese CodeBuddy site. The bundled CLI opens the WorkBuddy site. Each client may require a separate sign-in.
+3. Select WorkBuddy for your main chat. Check the default model before sending, or select another available model and reasoning level. Side chats keep their own selections.
+
+After restarting, use the same OS user, CLI, account and workspace. If an upgrade cannot find the original session, the Runtime checks the original CLI when it is still available. If recovery fails, restore the original account, workspace and CLI, or start a new side chat. Your messages stay in hi harness. When a connection drops during a tool call, inspect the result before retrying to avoid repeating the action. For exhausted credits, select an available model or check your WorkBuddy plan.
+
 ### OpenCode 2.x in development builds
 
 In **Settings → Runtime**, select **Set as runtime** next to OpenCode. hi harness checks the connection before switching. Open the row for version details. If the Runtime host has several installations, hi harness tries the first working `opencode` on its `PATH` before `opencode2` or a managed installation. OpenCode 1.x uses HTTP and 2.x uses ACP.

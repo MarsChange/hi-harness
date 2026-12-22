@@ -284,6 +284,7 @@ export function createRuntimeConversationService(options: RuntimeConversationOpt
       profile?.kind === 'codex' ||
       profile?.kind === 'claude-code' ||
       profile?.kind === 'gemini' ||
+      profile?.kind === 'workbuddy' ||
       profile?.kind === 'antigravity'
     )
       return ['ask', 'auto', 'full'];
@@ -749,7 +750,23 @@ export function createRuntimeConversationService(options: RuntimeConversationOpt
       const latest = last ?? root;
       const switched =
         latest && (latest.profileId !== profileId || (last && last.kind !== selectedProfile.kind));
-      const binding = switched ? undefined : latest;
+      // WorkBuddy can reload managed chats from its CLI store after a service
+      // restart. Never carry a session across profiles or into an isolated run.
+      const managed =
+        !freshRunId &&
+        conversation.purpose !== 'history' &&
+        selectedProfile.kind === 'workbuddy' &&
+        context.principalId === context.scope.accountId
+          ? (await sessionHistory(context, id)).at(-1)
+          : undefined;
+      const binding = switched
+        ? undefined
+        : (latest ??
+          (managed?.profileId === profileId &&
+          managed.kind === selectedProfile.kind &&
+          !managed.endedAt
+            ? managed
+            : undefined));
       const historyRoot =
         selectedProfile.kind === 'codex' &&
         !switched &&
@@ -2050,8 +2067,9 @@ export function createRuntimeConversationService(options: RuntimeConversationOpt
         ? 'runtime_connection_lost'
         : undefined) ??
       (latest?.state === 'failed' && !latest.runId
-        ? latest.reason === 'runtime_session_busy'
-          ? 'runtime_session_busy'
+        ? latest.reason === 'runtime_session_busy' ||
+          latest.reason === 'runtime_session_validation_unavailable'
+          ? latest.reason
           : 'runtime_preparation_failed'
         : undefined);
     const status = latest?.state === 'cancelling' ? 'starting' : (latest?.state ?? 'idle');
@@ -3420,6 +3438,8 @@ function harnessSourceLabel(kind: import('@hi-harness/contracts').RuntimeKind): 
       return 'OpenCode';
     case 'claude-code':
       return 'Claude Code';
+    case 'workbuddy':
+      return 'WorkBuddy';
     case 'gemini':
       return 'Gemini CLI';
     case 'dsh':

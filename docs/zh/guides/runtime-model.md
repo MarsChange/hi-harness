@@ -95,6 +95,16 @@ v1.2.0 提供 **请求批准** 和 **完全访问权限** 两种模式。主机�
 
 在**设置 → Runtime**中，当前运行时单独列在顶部，其余运行时按「可直接使用」和「待设置或不可用」分组。打开任意运行时条目可查看连接状态和对应设置。
 
+### WorkBuddy
+
+首次设置时，可搜索 **WorkBuddy** 或 **CodeBuddy**。如果未安装 CLI，点击**安装**。如果已有 CLI，点击**配置**即可登录。下载时出现取消按钮后，可以取消本次下载。
+
+1. 在本机单账号 Runtime 的**设置 → Runtime → WorkBuddy** 中，如果未检测到兼容的 CLI，点击**安装**。每次安装时，Runtime 都会从 npm 获取 `@tencent-ai/codebuddy-code@latest`，在正式安装目录通过兼容性检查后再切换版本。更新失败时仍可使用原版本。
+2. 如果 CLI 需要授权，依次点击**登录 WorkBuddy** 和**打开登录页面**。可以在浏览器中使用微信扫码登录。npm 版打开 CodeBuddy 中国站，WorkBuddy 自带的 CLI 打开 WorkBuddy 登录页。两种客户端可能需要分别登录。
+3. 选择 WorkBuddy 作为主聊 Runtime。发送首条消息前可以查看默认模型，也可以切换到其他可用模型并选择推理强度。旁聊单独保存模型设置。
+
+重启后请使用同一系统用户、CLI、账号和工作目录。升级后如果新 CLI 找不到原生会话，Runtime 会尝试通过仍可用的原 CLI 恢复。若无法恢复，请切回原账号、工作目录和 CLI 后重试，或新建旁聊。原消息仍保留在 hi harness 中。工具调用期间若连接中断，请先核对执行结果，避免重复操作。额度用完后，可以切换到可用模型或检查 WorkBuddy 套餐。
+
 ### OpenCode 2.x（开发版）
 
 在**设置 → Runtime** 中，点击 OpenCode 右侧的**设为 Runtime**，hi harness 会先确认连接可用再切换。打开详情可以查看版本。若 Runtime 主机上有多个版本，hi harness 会按该服务的 `PATH` 顺序优先使用第一个可用的 `opencode`，然后才尝试 `opencode2` 和托管安装。OpenCode 1.x 通过 HTTP 连接，2.x 通过 ACP 连接。

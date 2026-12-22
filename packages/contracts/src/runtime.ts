@@ -9,6 +9,7 @@ export const runtimeKinds = [
   'claude-code',
   'antigravity',
   'gemini',
+  'workbuddy',
   'dsh',
 ] as const;
 export const installableHarnessKinds = [
@@ -19,6 +20,7 @@ export const installableHarnessKinds = [
   'claude-code',
   'antigravity',
   'gemini',
+  'workbuddy',
   'dsh',
 ] as const;
 export type InstallableHarnessKind = (typeof installableHarnessKinds)[number];
@@ -80,7 +82,7 @@ export type HarnessInstallationStatus = Partial<Record<InstallableHarnessKind, b
   unsupportedOpenCode?: { version: string; managedVersion: string };
 };
 export interface NativeCliSetupStatus {
-  kind: 'dsh' | 'gemini' | 'antigravity';
+  kind: 'workbuddy' | 'dsh' | 'gemini' | 'antigravity';
   installed: boolean;
   /** Whether provider/credentials are configured in the Runtime environment. */
   providerConfigured?: boolean;
@@ -104,6 +106,8 @@ export interface NativeCliSetupStatus {
 }
 export interface NativeCliActionResult {
   status: 'completed' | 'cancelled' | 'started' | 'failed';
+  /** One-time sign-in URL, returned only to the administrator initiating login. */
+  authorizationUrl?: string;
   setup: NativeCliSetupStatus;
 }
 export function isInstallableHarnessKind(

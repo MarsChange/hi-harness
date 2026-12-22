@@ -26,6 +26,10 @@ hi harness 1.2.0 支持七种 Harness。完成配置后，任选一种就能开�
 
 见 [v1.2.0 发行版驱动清单](https://github.com/hi-harness/hi-harness/blob/v1.2.0/distributions/public/harness.build.json)。自行构建时，请核对所用版本的 `distributions/public/harness.build.json`。
 
+## WorkBuddy
+
+WorkBuddy 驱动（`packages/harness-driver-workbuddy`）使用支持 HTTP ACP 的 CLI。Runtime 依次检查托管安装、WorkBuddy 桌面应用自带的 CLI 和宿主 PATH 中的命令。检测时会验证协议和中国站登录方式，不会发起登录。CLI 不支持所请求的 `auto` 或 `fullAccess` 时，驱动要求确认 `default` 模式，由宿主处理审批请求。驱动在发送前复核实际权限模式。若 CLI 无法确认模式切换，本轮将停止。请使用本机单账号、具有管理权限的私有 Runtime。登录态和原生会话由 CLI 保存。详见[设置 WorkBuddy](../guides/runtime-model.md#workbuddy)。
+
 ## Antigravity 和 Gemini CLI 凭证
 
 **开发版**（`main` 分支）新增 Gemini CLI 驱动（`packages/harness-driver-gemini`），并支持为 Antigravity 和 Gemini CLI 单独保存密钥。v1.2.0 中的 Antigravity 沿用 CLI 登录。

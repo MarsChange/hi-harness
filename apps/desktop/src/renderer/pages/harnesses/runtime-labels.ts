@@ -1,4 +1,5 @@
 import type { InstallableHarnessKind } from '@hi-harness/contracts';
+import { en, zhCN } from '../../i18n/locale-messages.js';
 
 export const runtimeDisplayOrder = [
   'codex',
@@ -8,6 +9,7 @@ export const runtimeDisplayOrder = [
   'openclaw',
   'opencode',
   'gemini',
+  'workbuddy',
   'dsh',
 ] as const satisfies readonly InstallableHarnessKind[];
 
@@ -20,6 +22,7 @@ export const harnessLabels = {
   opencode: 'OpenCode',
   antigravity: 'Antigravity',
   gemini: 'Gemini CLI',
+  workbuddy: 'WorkBuddy',
 };
 
 export const runtimeIcons = {
@@ -31,6 +34,7 @@ export const runtimeIcons = {
   opencode: './source-opencode.png',
   antigravity: './source-antigravity.svg',
   gemini: './source-gemini.svg',
+  workbuddy: './source-workbuddy.svg',
 };
 
 const runtimeSearchAliases: Partial<Record<InstallableHarnessKind, string[]>> = {
@@ -38,6 +42,11 @@ const runtimeSearchAliases: Partial<Record<InstallableHarnessKind, string[]>> = 
   'claude-code': ['anthropic'],
   antigravity: ['google'],
   gemini: ['google'],
+  workbuddy: [
+    'codebuddy',
+    en['settings.runtime.workBuddyVendor'].toLowerCase(),
+    zhCN['settings.runtime.workBuddyVendor'],
+  ],
   dsh: ['deepseek'],
 };
 
