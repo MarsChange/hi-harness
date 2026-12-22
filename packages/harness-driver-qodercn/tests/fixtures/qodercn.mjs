@@ -6,7 +6,12 @@ import { createInterface } from 'node:readline';
 const [root, scenario, ...args] = process.argv.slice(2);
 const auth = join(root, 'signed-in');
 const signedIn = () =>
-  scenario === 'ready' || scenario === 'v2' || scenario === 'rpc-error' || existsSync(auth);
+  scenario === 'ready' ||
+  scenario === 'v2' ||
+  scenario === 'rpc-error' ||
+  scenario === 'quota-403' ||
+  scenario === 'forbidden-403' ||
+  existsSync(auth);
 if (args[0] === 'status') {
   console.log(JSON.stringify({ logged_in: signedIn(), username: 'private-user' }));
   process.exit(0);
@@ -60,6 +65,17 @@ for await (const line of createInterface({ input: process.stdin })) {
   } else if (method === 'session/new' || method === 'session/resume') {
     if (scenario === 'rpc-error') {
       send({ id, error: { code: -32603, message: 'Internal backend error' } });
+      continue;
+    }
+    if (scenario === 'quota-403') {
+      send({
+        id,
+        error: { code: 403, message: 'Quota exhausted; pricingUrl: https://qoder.com/pricing' },
+      });
+      continue;
+    }
+    if (scenario === 'forbidden-403') {
+      send({ id, error: { code: 403, message: 'Forbidden: invalid credentials' } });
       continue;
     }
     if (!signedIn()) {
@@ -118,7 +134,22 @@ for await (const line of createInterface({ input: process.stdin })) {
       appendFileSync(join(root, 'effects'), 'once\n');
       process.exit(1);
     }
-    if (input === 'STREAM') text('partial');
+    if (input === 'FAIL_QUOTA_403') {
+      send({
+        id,
+        error: { code: 403, message: 'Access denied; pricingUrl: https://qoder.com/pricing' },
+      });
+    } else if (input === 'FAIL_FORBIDDEN_403') {
+      send({ id, error: { code: 403, message: 'Forbidden' } });
+    } else if (input === 'FAIL_RATE_429') {
+      send({ id, error: { code: 429, message: 'Too many requests' } });
+    } else if (input === 'FAIL_UNAVAILABLE_503') {
+      send({ id, error: { code: 503, message: 'Service unavailable' } });
+    } else if (input === 'FAIL_NOT_FOUND_404') {
+      send({ id, error: { code: 404, message: 'Model not found' } });
+    } else if (input === 'FAIL_CONTEXT') {
+      send({ id, error: { code: -32000, message: 'Input exceeds context token limit' } });
+    } else if (input === 'STREAM') text('partial');
     else if (input === 'MARK' || input === 'DISCONNECT') {
       pending = input;
       send({

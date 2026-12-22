@@ -22,9 +22,31 @@ async function driver(t, scenario = 'ready') {
 }
 
 test('Qoder CN rejects the international peer, a signed-out CLI, and non-auth RPC failures without throwing', async (t) => {
-  for (const scenario of ['wrong', 'signed-out', 'rpc-error']) {
+  for (const scenario of ['wrong', 'signed-out', 'rpc-error', 'forbidden-403', 'quota-403']) {
     const { h } = await driver(t, scenario);
     assert.equal((await h.describe()).availability, 'unavailable');
+  }
+  // An ordinary 403 during discovery yields an empty model list, while 403 + pricingUrl propagates quota exhaustion.
+  const { h: forbidden } = await driver(t, 'forbidden-403');
+  assert.deepEqual(await forbidden.listModels(), []);
+  const { h: quota } = await driver(t, 'quota-403');
+  await assert.rejects(quota.listModels(), /pricingUrl/);
+});
+
+test('Qoder CN maps quota 403 before auth 403 and classifies rate limit, 503, 404 and context errors', async (t) => {
+  const { h } = await driver(t, 'ready');
+  const session = await h.createConversation({ permission: 'ask' });
+  for (const [prompt, expectedReason] of [
+    ['FAIL_QUOTA_403', 'model_quota_exhausted'],
+    ['FAIL_FORBIDDEN_403', 'model_authorization_failed'],
+    ['FAIL_RATE_429', 'model_rate_limited'],
+    ['FAIL_UNAVAILABLE_503', 'model_service_unavailable'],
+    ['FAIL_NOT_FOUND_404', 'model_request_rejected'],
+    ['FAIL_CONTEXT', 'model_context_exceeded'],
+  ]) {
+    const result = await h.run(session.id, prompt);
+    assert.equal(result.status, 'failed');
+    assert.equal(result.failureReason, expectedReason, `Mismatch for ${prompt}`);
   }
 });
 

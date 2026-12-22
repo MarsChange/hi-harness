@@ -1,6 +1,7 @@
 import {
   AcpRpcError,
   AcpSessionDriver,
+  AcpTransportError,
   extractAcpModels,
   asAcpRecord,
   findAcpModelConfig,
@@ -12,6 +13,7 @@ import {
 import {
   ModelSwitchBusyError,
   type ModelSelection,
+  type RunFailureReason,
   type Snapshot,
 } from '@hi-harness/harness-adapter/driver';
 import type { QoderCnOptions } from './contract.js';
@@ -105,13 +107,33 @@ export class QoderCnDriver extends AcpSessionDriver {
   }
 
   protected override isExpectedAuthDiscoveryError(error: AcpRpcError) {
-    return error.code === -32000 && /authenticat|sign in|login/i.test(error.message);
+    if (this.mapFailureReason(error) === 'model_quota_exhausted') return false;
+    return this.mapFailureReason(error) === 'model_authorization_failed';
   }
 
-  protected override mapFailureReason(error: unknown) {
-    return error instanceof AcpRpcError && this.isExpectedAuthDiscoveryError(error)
-      ? ('model_authorization_failed' as const)
-      : super.mapFailureReason(error);
+  protected override mapFailureReason(error: unknown): RunFailureReason {
+    if (error instanceof AcpTransportError) return error.reason;
+    const message = error instanceof Error ? error.message : String(error);
+    const code = error instanceof AcpRpcError ? error.code : undefined;
+    if (
+      (code === 403 && /pricingUrl/i.test(message)) ||
+      /quota|exhausted|billing|credit|pricing|limit:\s*0\b/i.test(message)
+    )
+      return 'model_quota_exhausted';
+    if (
+      (code === -32000 && /authenticat|sign in|login/i.test(message)) ||
+      code === 401 ||
+      code === 403 ||
+      /unauth|forbidden|login|sign in|api key|authenticat/i.test(message)
+    )
+      return 'model_authorization_failed';
+    if (code === 429 || /rate.?limit|too many requests/i.test(message)) return 'model_rate_limited';
+    if (code === 503 || /service unavailable|overloaded|high demand/i.test(message))
+      return 'model_service_unavailable';
+    if (code === 404 || /model.*not found|unsupported model|no longer available/i.test(message))
+      return 'model_request_rejected';
+    if (/context|token.?limit|too long/i.test(message)) return 'model_context_exceeded';
+    return super.mapFailureReason(error);
   }
 
   protected override async resolveDiscoveredModels(created: AcpSessionResult) {
