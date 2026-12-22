@@ -9,6 +9,7 @@ export const runtimeDisplayOrder = [
   'opencode',
   'gemini',
   'qwen-code',
+  'qodercn',
   'dsh',
 ] as const satisfies readonly InstallableHarnessKind[];
 
@@ -22,6 +23,7 @@ export const harnessLabels = {
   antigravity: 'Antigravity',
   gemini: 'Gemini CLI',
   'qwen-code': 'Qwen Code',
+  qodercn: 'Qoder CN',
 };
 
 export const runtimeIcons = {
@@ -34,6 +36,7 @@ export const runtimeIcons = {
   antigravity: './source-antigravity.svg',
   gemini: './source-gemini.svg',
   'qwen-code': './source-qwen.svg',
+  qodercn: './source-qodercn.png',
 };
 
 const runtimeSearchAliases: Partial<Record<InstallableHarnessKind, string[]>> = {
@@ -41,6 +44,7 @@ const runtimeSearchAliases: Partial<Record<InstallableHarnessKind, string[]>> = 
   'claude-code': ['anthropic'],
   antigravity: ['google'],
   gemini: ['google'],
+  qodercn: ['qoderclicn'],
   dsh: ['deepseek'],
 };
 

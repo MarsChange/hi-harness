@@ -71,6 +71,7 @@ const taskRequests = [];
 const confirmationRequests = [];
 let failedOperations = 0;
 const cliInstalled = {
+  ...(mode === 'qodercn' && { qodercn: false }),
   dsh: mode === 'acp-setup' || mode === 'acp-setup-remote',
   ...((mode === 'claude-code' || mode === 'acp-member') && { 'claude-code': false }),
 };
@@ -143,6 +144,7 @@ Object.assign(client, {
     items: taskRows.map(({ worker, state }) => ({ worker, state, count: 1 })),
   }),
   profiles: async (kind, view) => {
+    if (mode === 'qodercn' && kind === mode) return [profile(kind, 'unavailable')];
     if (screen === 'onboarding' && view === 'selection') return [profile('claude-code', 'ready')];
     if (openCodeSelection && kind === 'opencode') {
       const legacy = { ...profile(kind, 'ready', 'legacy'), capabilities: { version: '1.19.5' } };
@@ -232,6 +234,13 @@ Object.assign(client, {
   }),
   installHarness: async (kind) => {
     installRequests.push(kind);
+    if (mode === 'qodercn' && kind === mode) {
+      await new Promise((resolve) => {
+        releaseInstall = resolve;
+      });
+      cliInstalled.qodercn = true;
+      return { version: '1.2.3' };
+    }
     if (openCodeInstall && kind === 'opencode') {
       cliInstalled.opencode = true;
       return { version: managedOpenCodeVersion };
@@ -285,6 +294,19 @@ Object.assign(client, {
 });
 
 const root = document.querySelector('#root');
+let qoderCnStarted = false;
+let qoderCnChecks = 0;
+if (mode === 'qodercn') {
+  client.startQoderCnLogin = async () => {
+    qoderCnStarted = true;
+    return { status: 'started', setup: { localRuntime: true } };
+  };
+  client.harnessSetupStatus = async () => {
+    if (!qoderCnStarted) return { actionPending: false };
+    if (++qoderCnChecks === 1) throw Error('Transient connection failure');
+    return { actionPending: true };
+  };
+}
 const screen = new URLSearchParams(location.search).get('screen') ?? 'tasks';
 const onboardingSession = {
   account: { tenantId: 'fixture', accountId: 'fixture', providerId: 'fixture' },
@@ -296,14 +318,37 @@ if (screen === 'onboarding') {
   client.connections = async () => [];
   client.channelApplications = async () => ({ applications: [] });
 }
+function qoderCnHistory() {
+  const chat = {
+    conversationId: 'qoder-chat',
+    kind: 'qodercn',
+    profileId: 'qodercn',
+    purpose: 'main',
+    messages: [],
+    events: [],
+    runs: [],
+    status: 'failed',
+    failureReason: 'runtime_session_validation_unavailable',
+    canSend: true,
+  };
+  Object.assign(client, {
+    profiles: async () => [profile('qodercn', 'ready')],
+    models: async () => [],
+    watch: () => ({ close() {}, refresh() {} }),
+    get: async () => chat,
+  });
+  return chat;
+}
 const referenceChat =
-  mode === 'antigravity'
-    ? configureAntigravity(screen)
-    : screen === 'references' || screen === 'preview'
-      ? configureDshReferenceChat(mode)
-      : screen === 'opencode-chat'
-        ? configureOpenCodeChat()
-        : null;
+  mode === 'qodercn' && screen === 'chat'
+    ? qoderCnHistory()
+    : mode === 'antigravity'
+      ? configureAntigravity(screen)
+      : screen === 'references' || screen === 'preview'
+        ? configureDshReferenceChat(mode)
+        : screen === 'opencode-chat'
+          ? configureOpenCodeChat()
+          : null;
 if (screen === 'preview') {
   referenceChat.messages.push({
     role: 'assistant',
@@ -913,6 +958,44 @@ async function verify() {
     toggle.click();
     await waitFor(() => toggle.getAttribute('aria-pressed') === 'false');
     assert(!panel(), 'The previous preview reopened when Main became visible');
+    return;
+  }
+  if (mode === 'qodercn') {
+    if (screen === 'chat') {
+      await waitFor(() => text().includes('无法恢复 Qoder CN 原会话'));
+      await changeLanguage('en');
+      await waitFor(() => text().includes('Qoder CN could not restore this session'));
+      return;
+    }
+    if (screen === 'onboarding')
+      (await waitFor(() => root.querySelector('button.gd-more'))).click();
+    else await openRuntime('qodercn');
+    const install = await waitFor(
+      screen === 'onboarding'
+        ? () => root.querySelector('.gd-item[data-id="qodercn"] .gd-action')
+        : action,
+    );
+    assert(
+      install.textContent === '安装' && !installRequests.length,
+      'Expected explicit installation',
+    );
+    await changeLanguage('en');
+    assert(install.textContent === 'Install', 'Missing English install action');
+    install.click();
+    await waitFor(() => releaseInstall);
+    assert(installRequests.join() === 'qodercn', 'Unexpected install request');
+    releaseInstall();
+    const login = await waitFor(() => item('button', 'Sign in to Qoder CN'));
+    await changeLanguage('zh-CN');
+    assert(login.textContent === '登录 Qoder CN', 'Missing Chinese sign-in action');
+    login.click();
+    await waitFor(() => text().includes('请在浏览器中完成登录'));
+    await waitFor(() => qoderCnChecks === 1);
+    await waitFor(() => qoderCnChecks === 2);
+    assert(
+      text().includes('请在浏览器中完成登录') && !text().includes('未能连接 Qoder CN'),
+      'Lost login after failed poll',
+    );
     return;
   }
   if (screen === 'onboarding') {

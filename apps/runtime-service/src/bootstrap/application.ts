@@ -13,6 +13,7 @@ import {
   latestPluginRelease,
 } from '../install/harness-tools.js';
 import { runPluginCommandFromChat } from '../plugins/install-command.js';
+import { createQoderCnSetupManager } from '../install/qodercn-setup.js';
 import { createDshSetupManager } from '../install/dsh-setup.js';
 import { createGeminiSetupManager } from '../install/gemini-setup.js';
 import { builtInIdeas } from '../plugins/ideas.js';
@@ -678,6 +679,20 @@ async function startWithProvider(
   const privateGatewayLocal =
     !config.gateway.publicUrl &&
     ['localhost', '127.0.0.1', '::1'].includes(config.gateway.host ?? '127.0.0.1');
+  // Direct and Hub are separate listeners. Only a private, single-owner base Gateway
+  // can authorize use of the service host's files.
+  const hostOwner =
+    privateGatewayLocal &&
+    !dependencies.authenticate &&
+    config.accounts.length === 1 &&
+    config.accounts[0]?.manageHarnesses === true
+      ? config.accounts[0]
+      : undefined;
+  // Keep use of CLI credentials restricted to the configured local identity.
+  async function canUseHostHistory(scope: DataScope) {
+    if (!hostOwner || hostOwner.tenantId !== scope.tenantId) return false;
+    return (await activeLocalAccount(hostOwner)).accountId === scope.accountId;
+  }
   const canManageHost = async (credential: string): Promise<boolean> => {
     if (dependencies.authenticate) return false;
     return config.accounts.some(
@@ -1325,6 +1340,7 @@ async function startWithProvider(
             ? { harnessInstallations: dependencies.harnessInstallations }
             : {}),
           geminiDataRoot: config.storage.dataRoot,
+          useHostCredentials: canUseHostHistory,
           backgroundSubagentRecovery:
             dependencies.backgroundSubagentRecovery === true ||
             dependencies.deferBackgroundStartup === true,
@@ -2818,20 +2834,6 @@ async function startWithProvider(
       },
     });
     let stopping: Promise<void> | undefined;
-    // Direct and Hub are separate listeners. Only a private, single-owner base Gateway
-    // can authorize use of the service host's files.
-    const hostOwner =
-      privateGatewayLocal &&
-      !dependencies.authenticate &&
-      config.accounts.length === 1 &&
-      config.accounts[0]?.manageHarnesses === true
-        ? config.accounts[0]
-        : undefined;
-    // Keep use of OpenCode credentials restricted to the configured local identity.
-    async function canUseHostHistory(scope: DataScope) {
-      if (!hostOwner || hostOwner.tenantId !== scope.tenantId) return false;
-      return (await activeLocalAccount(hostOwner)).accountId === scope.accountId;
-    }
     async function canReferenceHostFiles(request: RequestContext) {
       const { scope, principalId } = request;
       if (!hostOwner || principalId !== scope.accountId || request.delegationRef) return false;
@@ -2880,6 +2882,15 @@ async function startWithProvider(
       config.gateway.host === '127.0.0.1' ||
       config.gateway.host === 'localhost' ||
       config.gateway.host === '::1';
+    const qoderCnSetup =
+      installs &&
+      createQoderCnSetupManager({
+        discover: () => installs.discover('qodercn'),
+        localRuntime: !!hostOwner,
+        invalidate: async () => {
+          await nativeRuntime?.runtimes.invalidateManagedCredentials('qodercn');
+        },
+      });
     const dshSetup =
       installs &&
       createDshSetupManager({
@@ -2931,13 +2942,16 @@ async function startWithProvider(
                 kind === 'dsh' ||
                 kind === 'claude-code' ||
                 kind === 'opencode' ||
-                kind === 'qwen-code'
-              )
+                kind === 'qwen-code' ||
+                kind === 'qodercn'
+              ) {
                 await nativeRuntime?.runtimes.invalidateManagedEntry(
                   kind,
                   await acpEntryIdentity(entry, { kind }),
                 );
-              else if (requestedKind && (!entry || entry.unsupportedOpenCode))
+                if (kind === 'qodercn')
+                  await nativeRuntime?.runtimes.invalidateManagedCredentials('qodercn');
+              } else if (requestedKind && (!entry || entry.unsupportedOpenCode))
                 await nativeRuntime?.runtimes.invalidateManagedEntry(kind);
               status[kind] = Boolean(entry && !entry.unsupportedOpenCode);
               if (kind === 'claude-code' && entry && canManage)
@@ -2958,7 +2972,7 @@ async function startWithProvider(
         async install(kind) {
           const before = kind === 'codex' ? await installs.discover(kind) : undefined;
           const entry = await installs.install(kind);
-          if (kind === 'claude-code')
+          if (kind === 'claude-code' || kind === 'qodercn')
             await nativeRuntime?.runtimes.invalidateManagedEntry(
               kind,
               await acpEntryIdentity(entry),
@@ -2999,11 +3013,15 @@ async function startWithProvider(
           },
         }),
         setupStatus: (kind, canManage) =>
-          kind === 'dsh'
-            ? dshSetup!.status(kind, canManage)
-            : keySetups[kind]!.status(kind, canManage),
-        startConfigure: () => dshSetup!.startDshConfigure(true),
-        cancelConfigure: () => dshSetup!.cancelDshConfigure(true),
+          kind === 'qodercn'
+            ? qoderCnSetup!.status()
+            : kind === 'dsh'
+              ? dshSetup!.status(kind, canManage)
+              : keySetups[kind]!.status(kind, canManage),
+        startConfigure: (kind) =>
+          kind === 'qodercn' ? qoderCnSetup!.start() : dshSetup!.startDshConfigure(true),
+        cancelConfigure: (kind) =>
+          kind === 'qodercn' ? qoderCnSetup!.cancel() : dshSetup!.cancelDshConfigure(true),
         configureGemini: (input, kind) => keySetups[kind]!.configure(input, true),
       };
     const { sidechatTitleSettings, outputReviewModels } =
@@ -3504,6 +3522,7 @@ async function startWithProvider(
           for (const [stage, close] of [
             ['mobile_reminders', () => reminders.close()],
             ['external_login', () => externalLogin?.close()],
+            ['qodercn_setup', () => qoderCnSetup?.dispose()],
             ['dsh_setup', () => dshSetup?.dispose()],
             ['browser_companion', () => browserConnection?.close() ?? Promise.resolve()],
             ['hub_access', () => remoteAccessManager?.close() ?? Promise.resolve()],

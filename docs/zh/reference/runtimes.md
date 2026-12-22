@@ -27,6 +27,12 @@ hi harness 1.2.0 支持七种 Harness。开发版（`main` 分支）还新增 Ge
 
 见 [v1.2.0 发行版驱动清单](https://github.com/hi-harness/hi-harness/blob/v1.2.0/distributions/public/harness.build.json)。自行构建时，请核对所用版本的 `distributions/public/harness.build.json`。
 
+## Qoder CN
+
+开发版包含 `packages/harness-driver-qodercn`。Runtime 会查找 `qodercn` 或 `qoderclicn`，并核验 Qoder CN 的 ACP 身份。只有本机私有单账号 Runtime 的所有者可以复用主机的 CLI 登录状态。
+
+每个活跃聊天使用独立的 ACP 进程。切换模型时，新进程会带上所选模型并恢复原生会话。CLI 1.2.3 的推理强度选项因模型而异。其他版本的初始列表只展示 CLI 为默认模型返回的推理强度。Runtime 会在发送前核对所选档位。断连时当前轮次的结果可能未知，Runtime 不会自动重放。如果原会话仍有未确认的执行，主聊收到新消息时会用已确认的历史开启新会话。
+
 ## Antigravity 和 Gemini CLI 凭证
 
 **开发版**（`main` 分支）新增 Gemini CLI 驱动（`packages/harness-driver-gemini`），并支持为 Antigravity 和 Gemini CLI 单独保存密钥。开发版还通过 ACP 新增 Qwen Code（`packages/harness-driver-qwen-code`）。v1.2.0 中的 Antigravity 沿用 CLI 登录。

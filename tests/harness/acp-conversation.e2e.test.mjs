@@ -1089,3 +1089,122 @@ test('OpenCode ACP configuration resolves scoped homes and rechecks only the man
   assert.equal((await client.harnessInstallation('opencode')).openCodeAcpVersion, '2.4.6');
   assert.deepEqual(await availability(), { 'managed-acp': 'ready', 'pinned-acp': 'ready' });
 });
+
+test('Qoder CN reuses CLI login, restores Main across restart and isolates side chat options', async (t) => {
+  const root = await mkdtemp(join(tmpdir(), 'hh-qodercn-chat-'));
+  const kind = 'qodercn';
+  const script = fileURLToPath(
+    new URL('../../packages/harness-driver-qodercn/tests/fixtures/qodercn.mjs', import.meta.url),
+  );
+  let scenario = 'wait';
+  const installations = {
+    discover: async (name) =>
+      name === kind
+        ? { command: process.execPath, args: [script, root, scenario], version: '1.2.3' }
+        : undefined,
+  };
+  const client = await startClient(t, root, [{ profileId: kind, kind, cwd: root }], installations, {
+    main: { toolNames: [] },
+  });
+  assert.equal((await client.harnessInstallation(kind)).qodercn, true);
+  assert.equal((await client.profiles(kind))[0].availability, 'unavailable');
+  assert.equal((await client.startQoderCnLogin()).status, 'started');
+  assert.equal((await client.harnessSetupStatus(kind)).actionPending, true);
+  assert.equal((await client.cancelQoderCnLogin()).status, 'cancelled');
+  assert.equal((await client.harnessSetupStatus(kind)).actionPending, false);
+  scenario = 'login';
+  const login = await client.startQoderCnLogin();
+  assert.equal(login.status, 'started');
+  assert.doesNotMatch(JSON.stringify(login), /private-login/);
+  await t.waitFor(
+    async () => assert.equal((await client.harnessSetupStatus(kind)).modelReady, true),
+    { timeout: 12000 },
+  );
+  assert.equal((await client.profiles(kind))[0].availability, 'ready');
+  const signedIn = await client.startQoderCnLogin();
+  assert.equal(signedIn.status, 'completed');
+  assert.doesNotMatch(JSON.stringify(signedIn), /private-user/);
+  const main = await client.main(kind);
+  assert.equal(main.model.id, 'auto');
+  assert.equal(main.nativeSessionId, '');
+  const model = { id: 'dfmodel', reasoningEffort: 'high' };
+  await client.selectRuntime(main.conversationId, { profileId: kind, model });
+  const file = join(await client.workspace(), '.hh-attachments', 't1', 'notes.md');
+  await mkdir(join(file, '..'), { recursive: true });
+  await writeFile(file, '# Example');
+  async function send(id, text, key, expected) {
+    const replies = (s) => s.messages.filter((m) => m.role === 'assistant');
+    const count = replies(await client.get(id)).length;
+    await client.send(id, text, key);
+    return t.waitFor(
+      async () => {
+        const snapshot = await client.get(id);
+        assert.equal(snapshot.status, 'succeeded');
+        assert.equal(replies(snapshot).length, count + 1);
+        assert.equal(replies(snapshot).at(-1).text, expected);
+        return snapshot.nativeSessionId;
+      },
+      { timeout: 12000 },
+    );
+  }
+  const original = await send(
+    main.conversationId,
+    'Check file\n\n' + attachmentMarkdown({ path: file, name: 'notes.md', kind: 'file' }),
+    'first',
+    'dfmodel high default notes.md',
+  );
+  assert.ok(original);
+  const side = await client.createHistoryDraft(kind, 'qodercn-side');
+  await client.selectRuntime(side.conversationId, {
+    profileId: kind,
+    model: { id: 'qfmodel', reasoningEffort: 'low' },
+  });
+  assert.notEqual(
+    await send(side.conversationId, 'hello', 'side', 'qfmodel low default'),
+    original,
+  );
+  await client.restart();
+  const resumed = await client.get(main.conversationId);
+  assert.equal(resumed.model.reasoningEffort, 'high');
+  assert.equal(
+    await send(main.conversationId, 'follow up', 'second', 'dfmodel high default'),
+    original,
+  );
+  assert.match(await readFile(join(root, 'methods'), 'utf8'), /session\/resume/);
+
+  await client.send(main.conversationId, 'HH_SIMULATE_DISCONNECT', 'drop');
+  await t.waitFor(
+    async () => {
+      const result = await client.get(main.conversationId);
+      assert.equal(result.status, 'failed');
+      assert.equal(result.failureReason, 'runtime_connection_lost');
+      assert.equal(result.runs.at(-1).status, 'unknown_outcome');
+    },
+    { timeout: 10000 },
+  );
+  // Even across a Runtime Service restart, an unknown_outcome turn must not resume its native session.
+  await client.restart();
+  const recovered = await send(main.conversationId, 'read receipt', 'read', 'dfmodel high default');
+  assert.notEqual(recovered, original);
+  assert.equal(await readFile(join(root, 'effects'), 'utf8'), 'once\n');
+  await client.restart();
+  assert.equal(
+    await send(main.conversationId, 'continue', 'continue', 'dfmodel high default'),
+    recovered,
+  );
+  await client.restart();
+  await rm(join(root, recovered));
+  await client.send(main.conversationId, 'missing session', 'missing');
+  await t.waitFor(
+    async () => {
+      const result = await client.get(main.conversationId);
+      assert.equal(result.status, 'failed');
+      assert.equal(result.failureReason, 'runtime_session_validation_unavailable');
+    },
+    { timeout: 10000 },
+  );
+  // Signing out externally and rechecking status invalidates cached availability.
+  await rm(join(root, 'signed-in'));
+  assert.equal((await client.harnessInstallation(kind)).qodercn, true);
+  assert.equal((await client.profiles(kind))[0].availability, 'unavailable');
+});

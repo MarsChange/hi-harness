@@ -265,6 +265,42 @@ function usePath(t, ...directories) {
   });
 }
 
+test('Qoder CN discovery verifies the CN peer before login and accepts both command names', async (t) => {
+  const root = await temporary(t);
+  usePath(t, root);
+  const trace = join(root, 'probes');
+  async function install(name, peer) {
+    const path = join(root, cliName(name));
+    await writeFile(
+      path,
+      await cliFixture(`
+      if (!process.argv.includes('--acp')) process.exit(1);
+      require('node:readline').createInterface({input: process.stdin}).on('line',line=>{
+        const {id,method}=JSON.parse(line);
+        require('node:fs').appendFileSync(${JSON.stringify(trace)},method+'\\n');
+        console.log(JSON.stringify({jsonrpc:'2.0',id,result:{
+          protocolVersion:1,agentInfo:{name:${JSON.stringify(peer)},version:'1.2.3'},
+          agentCapabilities:{sessionCapabilities:{resume:{}},mcpCapabilities:{http:true}}
+        }}));
+      });
+    `),
+      { mode: 0o700 },
+    );
+    return path;
+  }
+  const alias = await install('qoderclicn', 'qoder-cli-cn');
+  const primary = await install('qodercn', 'qoder-cli');
+  const manager = createHarnessInstallations(root, root);
+  assert.equal((await manager.discover('qodercn', true)).command, alias);
+  await install('qodercn', 'qoder-cli-cn');
+  assert.equal((await manager.discover('qodercn')).command, primary);
+  assert.deepEqual((await readFile(trace, 'utf8')).trim().split('\n'), [
+    'initialize',
+    'initialize',
+    'initialize',
+  ]);
+});
+
 test('discovery reuses an earlier managed CLI and keeps Runtime credentials out of probes', async (t) => {
   const dir = await temporary(t);
   usePath(t, dir);

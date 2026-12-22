@@ -232,6 +232,14 @@ const antigravityPermissionLabels = {
   },
   full: { ...permissionLabels.full, hint: 'desktop.chat.antigravityFullHint' },
 } as const;
+const qoderCnFailures: Partial<Record<keyof typeof failureMessages, MessageKey>> = {
+  model_authorization_failed: 'desktop.chat.qoderCnAuth',
+  runtime_preparation_failed: 'desktop.chat.qoderCnSetup',
+  runtime_session_validation_unavailable: 'desktop.chat.qoderCnHistory',
+  model_request_rejected: 'desktop.chat.qoderCnModel',
+  runtime_connection_lost: 'desktop.chat.qoderCnLost',
+  runtime_timeout: 'desktop.chat.qoderCnLost',
+};
 const deliveryErrors: Record<string, MessageKey> = {
   invalid_request: 'desktop.chat.invalidMessage',
   too_large: 'desktop.chat.messageTooLarge',
@@ -3821,7 +3829,11 @@ export function ChatView({
               <strong>
                 {chat.failureReason
                   ? Object.hasOwn(failureMessages, chat.failureReason)
-                    ? t(failureMessages[chat.failureReason])
+                    ? t(
+                        (chat.kind === 'qodercn'
+                          ? qoderCnFailures[chat.failureReason]
+                          : undefined) ?? failureMessages[chat.failureReason],
+                      )
                     : undefined
                   : chat.status === 'failed'
                     ? t('desktop.chat.runFailedHint')
@@ -4068,9 +4080,15 @@ export function ChatView({
                 <Icon name="plus" />
               </button>
               {chat &&
-                (['codex', 'pi', 'claude-code', 'antigravity', 'gemini', 'qwen-code'].includes(
-                  chat.kind,
-                ) ||
+                ([
+                  'codex',
+                  'pi',
+                  'claude-code',
+                  'antigravity',
+                  'gemini',
+                  'qwen-code',
+                  'qodercn',
+                ].includes(chat.kind) ||
                   (chat.kind === 'opencode' && !!chat.permission)) && (
                   <PermissionMenu
                     label={t('desktop.chat.permission', {

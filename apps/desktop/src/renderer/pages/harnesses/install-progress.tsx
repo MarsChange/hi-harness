@@ -5,7 +5,7 @@ import { useResultToast } from '../../ui/result-toast.js';
 import './install-progress.css';
 function stageName({ kind, phase, activity, download, queued }: InstallTask) {
   if (queued) return t('settings.install.queued');
-  const archive = kind === 'pi' || kind === 'antigravity' || kind === 'codex';
+  const archive = kind === 'pi' || kind === 'antigravity' || kind === 'codex' || kind === 'qodercn';
   if (activity === 'retrying') return t('settings.install.retrying');
   switch (phase) {
     case 'preparing':

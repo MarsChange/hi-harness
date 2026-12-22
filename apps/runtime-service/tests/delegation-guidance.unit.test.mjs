@@ -42,6 +42,7 @@ test('runtime delegation guidance reports only the current runtime and uses bene
     ['antigravity', 'Antigravity'],
     ['gemini', 'Gemini CLI'],
     ['dsh', 'DeepSeek Harness'],
+    ['qodercn', 'Qoder CN'],
     ['custom-harness', 'custom-harness'],
     ['  custom-trimmed  ', 'custom-trimmed'],
     ['', 'unknown'],

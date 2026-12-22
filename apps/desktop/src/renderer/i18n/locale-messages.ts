@@ -1432,6 +1432,13 @@ export const zhCN = {
   'settings.harnessSettings.needsSetup': '待设置',
   'settings.harnessSettings.usesYourConfiguredAntigravity':
     '使用服务主机上的 Antigravity CLI（agy），可用已有登录或 Gemini API Key。',
+  'settings.harnessSettings.qoderCnDescription':
+    '使用本机 Qoder CN CLI 的登录状态。首次登录时，CLI 会打开浏览器。',
+  'settings.harnessSettings.qoderCnVerify': '检查登录状态',
+  'settings.harnessSettings.qoderCnLogin': '登录 Qoder CN',
+  'settings.harnessSettings.qoderCnPending': '请在浏览器中完成登录',
+  'settings.harnessSettings.qoderCnFailed': '未能连接 Qoder CN。请检查安装和登录状态后重试。',
+  'settings.harnessSettings.qoderCnLocal': '请在本机的单用户 Runtime 中登录 Qoder CN。',
   'settings.harnessSettings.usesYourConfiguredGemini':
     '使用本机已安装的 Gemini CLI（gemini）及其账号或 API Key 模型。',
   'settings.harnessSettings.usesYourConfiguredQwenCode':
@@ -3190,6 +3197,12 @@ export const zhCN = {
   'desktop.chat.modelUnavailable': '模型服务暂时不可用，请稍后重试或换一个模型',
   'desktop.chat.retryingPreparation': '准备超时，正在自动重试，请勿重复发送',
   'desktop.chat.preparationTimedOut': '准备超时，这条消息未执行。请重新发送原文。',
+  'desktop.chat.qoderCnAuth': '请在「设置 → Runtime → Qoder CN」中重新登录。',
+  'desktop.chat.qoderCnHistory':
+    '无法恢复 Qoder CN 原会话。请切回原账号、工作目录和 CLI 后重试，或新建旁聊。这里的消息仍会保留。',
+  'desktop.chat.qoderCnSetup': '请在「设置 → Runtime → Qoder CN」中检查安装、登录状态和所选模型。',
+  'desktop.chat.qoderCnModel': 'Qoder CN 未接受当前请求。请选择可用的模型和推理强度后再试。',
+  'desktop.chat.qoderCnLost': '与 Qoder CN 的连接中断。请先检查工具是否已经执行，再决定是否重试。',
   'desktop.chat.preparationFailed': '执行准备失败，请检查执行器和模型配置',
   'desktop.chat.deadlineMissed': '后台任务已错过启动时间，本次已跳过',
   'desktop.chat.codexBusy': '原会话仍被 Codex 占用，消息未发送。请释放原会话后重新发送。',
@@ -3591,6 +3604,7 @@ export const zhCN = {
   'settings.runtime.claude-code': '沿用已有的 Claude 账号，或在终端登录。',
   'settings.runtime.pi': '使用已配置的模型，也可以添加新模型。',
   'settings.runtime.openclaw': '安装后连接 OpenClaw 网关。',
+  'settings.runtime.qodercn': '沿用本机 Qoder CN CLI 登录状态，或在浏览器中登录。',
   'settings.runtime.gemini': '使用 Google 账号登录，或配置 API Key。',
   'settings.runtime.qwen-code': '沿用 Qwen Code 的配置，并在终端完成登录或 /auth。',
   'settings.runtime.opencode': '连接服务主机上的 OpenCode，沿用已有凭据。',
@@ -5611,6 +5625,14 @@ export const en = {
   'settings.harnessSettings.needsSetup': 'Needs setup',
   'settings.harnessSettings.usesYourConfiguredAntigravity':
     'Uses Antigravity CLI (agy) on the Runtime host with your existing sign-in or a Gemini API key.',
+  'settings.harnessSettings.qoderCnDescription':
+    'Use the Qoder CN CLI login on this computer. The CLI opens your browser for first-time sign-in.',
+  'settings.harnessSettings.qoderCnVerify': 'Check sign-in',
+  'settings.harnessSettings.qoderCnLogin': 'Sign in to Qoder CN',
+  'settings.harnessSettings.qoderCnPending': 'Continue in your browser',
+  'settings.harnessSettings.qoderCnFailed':
+    'Could not connect to Qoder CN. Check the installation and sign-in status, then try again.',
+  'settings.harnessSettings.qoderCnLocal': 'Sign in to Qoder CN on a local, single-user Runtime.',
   'settings.harnessSettings.usesYourConfiguredGemini':
     'Uses your installed Gemini CLI (gemini) and account or API key models.',
   'settings.harnessSettings.usesYourConfiguredQwenCode':
@@ -7546,6 +7568,15 @@ export const en = {
     'Preparation timed out. Retrying automatically. No need to resend.',
   'desktop.chat.preparationTimedOut':
     'Preparation timed out before execution. Please resend the original message.',
+  'desktop.chat.qoderCnAuth': 'Sign in again in Settings → Runtime → Qoder CN.',
+  'desktop.chat.qoderCnHistory':
+    'Qoder CN could not restore this session. Switch back to the original account, workspace and CLI, or start a new side chat. Your messages here are preserved.',
+  'desktop.chat.qoderCnSetup':
+    'Check the installation, sign-in and selected model in Settings → Runtime → Qoder CN.',
+  'desktop.chat.qoderCnModel':
+    'Qoder CN could not accept this request. Choose an available model and reasoning level.',
+  'desktop.chat.qoderCnLost':
+    'Qoder CN disconnected. Check whether the tool already ran before retrying.',
   'desktop.chat.preparationFailed':
     'Could not prepare the run. Check the runtime and model configuration.',
   'desktop.chat.deadlineMissed': 'The background task missed its scheduled start and was skipped.',
@@ -7967,6 +7998,7 @@ export const en = {
   'settings.runtime.claude-code': 'Use an existing Claude account or sign in from the terminal.',
   'settings.runtime.pi': 'Use an existing model or add a new one.',
   'settings.runtime.openclaw': 'Connect to the OpenClaw gateway after installation.',
+  'settings.runtime.qodercn': 'Use your Qoder CN CLI account or sign in through your browser.',
   'settings.runtime.gemini': 'Sign in with Google or configure an API key.',
   'settings.runtime.qwen-code':
     'Reuse Qwen Code configuration and complete sign-in or /auth in a terminal.',

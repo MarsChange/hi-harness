@@ -218,6 +218,7 @@ test('zero-profile Runtime separates installation privileges from account-scoped
     'claude-code': false,
     antigravity: false,
     gemini: false,
+    qodercn: false,
     dsh: false,
     'qwen-code': false,
     canManage: false,
@@ -235,12 +236,16 @@ test('zero-profile Runtime separates installation privileges from account-scoped
   assert.equal(probes.length, beforePoll);
   assert.equal((await request(member.token, '/opencode/setup')).status, 403);
   assert.equal((await request(member.token, '/gemini/setup')).status, 403);
+  assert.equal((await request(member.token, '/qodercn/setup')).status, 403);
+  assert.equal((await request(member.token, '/qodercn/configure', {})).status, 403);
+  assert.equal((await request(member.token, '/qodercn/configure/cancel', {})).status, 403);
+  assert.equal((await request(admin.token, '/qodercn/configure', {})).body.status, 'failed');
   assert.equal((await request(member.token, '/antigravity/setup')).status, 403);
   assert.equal(
     (await request(member.token, '/antigravity/configure', { clear: true })).status,
     403,
   );
-  for (const kind of ['dsh', 'claude-code']) {
+  for (const kind of ['dsh', 'claude-code', 'qodercn']) {
     const before = probes.length;
     assert.deepEqual(await request(member.token, '/' + kind + '/status'), {
       status: 200,
@@ -551,10 +556,12 @@ test('signed-in employee keeps account scope; only an owned desktop can use its 
   assert.deepEqual(calls, ['pi', 'dsh', 'claude-code']);
 });
 
-test('the desktop proxy supports Antigravity setup and Claude Code installation and recheck', async (t) => {
+test('the desktop proxy supports Antigravity setup and Qoder CN and Claude Code installation and recheck', async (t) => {
   const admin = localAccount('operator', true);
   const member = localAccount('member');
   let antigravityInstalled = false;
+  let qoderCnInstalled = false;
+  const qoderCnEntry = { command: process.execPath, args: ['qodercn'], version: '1.2.3' };
   let claudeInstalled = false;
   let qwenInstalled = false;
   const claudeEntry = { command: "/test/Ada's tools/claude.exe", args: [], version: '2.1.348' };
@@ -570,10 +577,15 @@ test('the desktop proxy supports Antigravity setup and Claude Code installation 
         return { command: '/test/agy', args: [], version: '1.5.26' };
       if (kind === 'claude-code' && claudeInstalled) return claudeEntry;
       if (kind === 'qwen-code' && qwenInstalled) return qwenEntry;
+      if (kind === 'qodercn' && qoderCnInstalled) return qoderCnEntry;
       return undefined;
     },
     install: async (kind) => {
       if (kind === 'antigravity') antigravityInstalled = true;
+      if (kind === 'qodercn') {
+        qoderCnInstalled = true;
+        return qoderCnEntry;
+      }
       if (kind === 'claude-code') {
         claudeInstalled = true;
         return claudeEntry;
@@ -647,6 +659,10 @@ test('the desktop proxy supports Antigravity setup and Claude Code installation 
     },
   });
   const setup = await client.harnessSetupStatus('antigravity');
+  assert.equal((await request(member.token, '/qodercn/install', {})).status, 403);
+  assert.equal((await client.harnessInstallation('qodercn')).qodercn, false);
+  assert.deepEqual(await client.installHarness('qodercn'), { version: '1.2.3' });
+  assert.equal((await client.harnessInstallation('qodercn')).qodercn, true);
   assert.equal(setup.kind, 'antigravity');
   assert.equal(setup.installed, true);
   const cleared = await client.configureGemini({ clear: true }, 'antigravity');

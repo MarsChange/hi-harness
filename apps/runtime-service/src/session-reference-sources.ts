@@ -78,8 +78,10 @@ async function hasCommand(
 
 // Keep each reader's access policy and history capabilities beside its factory.
 const registry: {
-  [K in Driver['kind']]: Registration<Extract<Driver, { kind: K }>>;
+  [K in Driver['kind']]: Registration<Extract<Driver, { kind: K }>> | undefined;
 } = {
+  // Qoder CN resumes known sessions but does not expose a history reader.
+  qodercn: undefined,
   codex: {
     label: 'Codex',
     iconUrl: '/source-codex.png',
@@ -232,7 +234,7 @@ const registry: {
 };
 
 export function usesHostHistory({ driver }: RuntimeProfileConfiguration) {
-  return driver.kind !== 'registered' && registry[driver.kind].access === 'hostFiles';
+  return driver.kind !== 'registered' && registry[driver.kind]?.access === 'hostFiles';
 }
 
 export function referenceSource<K extends Driver['kind']>(
@@ -240,6 +242,7 @@ export function referenceSource<K extends Driver['kind']>(
   setup: ReaderSetup,
 ): Source | undefined {
   const registration = registry[driver.kind];
+  if (!registration) return;
   if (registration.enabled && !registration.enabled(driver, setup.nativeHistory)) return;
   const { label, iconUrl, projects, pageSize } = registration;
   const { profileId } = setup.profile;

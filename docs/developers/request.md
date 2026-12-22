@@ -10,6 +10,12 @@ Use `createDeviceClient(transport)` from a host-authorized client signed in with
 
 After connecting over an encrypted route, call `session()` for the Runtime, account and available encrypted routes. Store profiles by Runtime and account. Keep verifying the same host key across routes. Revoking the device ends access through both.
 
+## Sign in to Qoder CN
+
+A local administrator can check `GET /v1/harness-installations/qodercn/status` and request installation with `POST /v1/harness-installations/qodercn/install`. Use `client.startQoderCnLogin()` to reuse the CLI login or start browser sign-in via `POST /v1/harness-installations/qodercn/configure`.
+
+While `actionPending` is true, poll `client.harnessSetupStatus('qodercn')` (`GET /v1/harness-installations/qodercn/setup`). Use `client.cancelQoderCnLogin()` (`POST /v1/harness-installations/qodercn/configure/cancel`) to cancel. The CLI opens the browser on the Runtime host. Credentials and login links stay on that host.
+
 ## Manage a Gemini API key on the Runtime host
 
 These key management endpoints are available in development builds from `main`. The v1.2.0 release uses the existing Antigravity CLI sign-in and does not include Gemini CLI.

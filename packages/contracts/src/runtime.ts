@@ -9,6 +9,7 @@ export const runtimeKinds = [
   'claude-code',
   'antigravity',
   'gemini',
+  'qodercn',
   'dsh',
   'qwen-code',
 ] as const;
@@ -20,6 +21,7 @@ export const installableHarnessKinds = [
   'claude-code',
   'antigravity',
   'gemini',
+  'qodercn',
   'dsh',
   'qwen-code',
 ] as const;
@@ -84,7 +86,7 @@ export type HarnessInstallationStatus = Partial<Record<InstallableHarnessKind, b
   unsupportedOpenCode?: { version: string; managedVersion: string };
 };
 export interface NativeCliSetupStatus {
-  kind: 'dsh' | 'gemini' | 'antigravity';
+  kind: 'qodercn' | 'dsh' | 'gemini' | 'antigravity';
   installed: boolean;
   /** Whether provider/credentials are configured in the Runtime environment. */
   providerConfigured?: boolean;

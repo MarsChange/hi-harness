@@ -27,6 +27,12 @@ Driver selection makes a runtime available for configuration. Its live capabilit
 
 See the [v1.2.0 driver list](https://github.com/hi-harness/hi-harness/blob/v1.2.0/distributions/public/harness.build.json). For a custom build, check `distributions/public/harness.build.json` in your checkout.
 
+## Qoder CN
+
+Development builds include `packages/harness-driver-qodercn`. The Runtime looks for `qodercn` or `qoderclicn` and verifies the Qoder CN ACP peer. Only the local owner of a private, single-account Runtime can use the host CLI login.
+
+Each active chat has its own ACP process. A model change starts a new process with the selected model and resumes the existing native session. CLI 1.2.3 exposes different reasoning levels per model. For other versions, the initial catalog shows the reasoning levels the CLI reports for its default model. The Runtime checks the selected level before dispatch. A disconnected turn can have an unknown outcome. The Runtime does not replay it automatically. If an unresolved run still holds the original session, a new Main Chat message starts a new session from confirmed history.
+
 ## Antigravity and Gemini CLI credentials
 
 **Development builds** from `main` add the Gemini CLI driver (`packages/harness-driver-gemini`) and support separate saved keys for Antigravity and Gemini CLI. They also add Qwen Code (`packages/harness-driver-qwen-code`) over ACP. In v1.2.0, Antigravity uses the existing CLI sign-in.

@@ -188,6 +188,9 @@
       "path": "./packages/harness-driver-qwen-code"
     },
     {
+      "path": "./packages/harness-driver-qodercn"
+    },
+    {
       "path": "./plugins/channels/windows-notifications"
     },
     {

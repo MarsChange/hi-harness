@@ -47,6 +47,7 @@ const labels: Record<string, string> = {
   gemini: 'Gemini CLI',
   'qwen-code': 'Qwen Code',
   dsh: 'DeepSeek Harness',
+  qodercn: 'Qoder CN',
 };
 export function harnessName(kind: string) {
   return Object.hasOwn(labels, kind) ? labels[kind]! : kind;

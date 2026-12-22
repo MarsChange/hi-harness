@@ -129,6 +129,12 @@ Qwen Code uses `qwen --acp`. If no working CLI is available, select **Install** 
 
 The driver keeps the CLI's native model list and reasoning options. Permission rules follow the selected in-session mode: **Request approval** uses the CLI default or plan rules, **Auto** maps to auto-edit when available, and **Full access** maps to the CLI's YOLO mode after confirmation.
 
+### Qoder CN in development builds
+
+On a local, single-user Runtime, open **Settings → Runtime → Qoder CN**. Choose **Install** if needed. If the CLI is already signed in, select the runtime. Otherwise choose **Sign in to Qoder CN** and finish in your browser.
+
+Check the default model before sending a message. The next turn uses the model and reasoning level selected in that chat. A side chat can use a different model. If a connection drops during a tool call, check the result before requesting the action again.
+
 ### Claude Code in development builds
 
 During initial setup, hi harness checks whether the Claude Code profile can start on the Runtime host, including profiles with a custom command. If no working CLI is available, a host administrator can select **Install** during setup or in **Settings → Runtime**. The Runtime installs and checks a private copy without changing the system `PATH`.

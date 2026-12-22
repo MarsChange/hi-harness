@@ -288,6 +288,7 @@ export function createRuntimeConversationService(options: RuntimeConversationOpt
       profile?.kind === 'codex' ||
       profile?.kind === 'claude-code' ||
       profile?.kind === 'gemini' ||
+      profile?.kind === 'qodercn' ||
       profile?.kind === 'antigravity' ||
       profile?.kind === 'qwen-code'
     )
@@ -579,6 +580,46 @@ export function createRuntimeConversationService(options: RuntimeConversationOpt
       async (tx) => (await tx.get<ConversationSession[]>(sessionsCollection, id))?.value ?? [],
     );
   }
+  async function managedQoderCnSession(
+    context: RequestContext,
+    id: string,
+    profileId: string,
+  ): Promise<ConversationSession | undefined> {
+    return options.storage.transaction(context, async (tx) => {
+      const managed = (await tx.get<ConversationSession[]>(sessionsCollection, id))?.value.at(-1);
+      if (
+        !managed ||
+        managed.profileId !== profileId ||
+        managed.kind !== 'qodercn' ||
+        managed.endedAt
+      )
+        return undefined;
+      const work = await tx.conversationRows<Work>({
+        kind: 'work',
+        conversationId: id,
+        unresolvedOutcome: true,
+      });
+      if (!work.length) return managed;
+      const runIds = work
+        .map(({ value }) => value.view.runId)
+        .filter((runId): runId is string => typeof runId === 'string');
+      const runs = runIds.length ? await tx.getConversationRuns(runIds) : [];
+      if (
+        runs.some(
+          (record) =>
+            record?.value.sessionId === managed.sessionId &&
+            record.value.status === 'unknown_outcome',
+        )
+      )
+        return undefined;
+      const unconfirmedTurn = work.some(({ value }) => {
+        if (!value.view.runId) return value.view.state === 'unknown_outcome';
+        const run = runs.find((record) => record?.value.runId === value.view.runId)?.value;
+        return !run || run.sessionId === managed.sessionId;
+      });
+      return unconfirmedTurn ? undefined : managed;
+    });
+  }
   function liveContinuationSession(
     context: RequestContext,
     id: string,
@@ -754,7 +795,18 @@ export function createRuntimeConversationService(options: RuntimeConversationOpt
       const latest = last ?? root;
       const switched =
         latest && (latest.profileId !== profileId || (last && last.kind !== selectedProfile.kind));
-      const binding = switched ? undefined : latest;
+      // Qoder CN stores managed sessions across restarts. An unresolved live
+      // writer or persisted unknown_outcome turn keeps its own binding, so the
+      // next explicit input starts fresh from confirmed history.
+      const managed =
+        !freshRunId &&
+        !current?.unconfirmedRunId &&
+        conversation.purpose !== 'history' &&
+        selectedProfile.kind === 'qodercn' &&
+        context.principalId === context.scope.accountId
+          ? await managedQoderCnSession(context, id, profileId)
+          : undefined;
+      const binding = switched ? undefined : (latest ?? managed);
       const historyRoot =
         selectedProfile.kind === 'codex' &&
         !switched &&
@@ -2062,8 +2114,9 @@ export function createRuntimeConversationService(options: RuntimeConversationOpt
         ? 'runtime_connection_lost'
         : undefined) ??
       (latest?.state === 'failed' && !latest.runId
-        ? latest.reason === 'runtime_session_busy'
-          ? 'runtime_session_busy'
+        ? latest.reason === 'runtime_session_busy' ||
+          latest.reason === 'runtime_session_validation_unavailable'
+          ? latest.reason
           : 'runtime_preparation_failed'
         : undefined);
     const status = latest?.state === 'cancelling' ? 'starting' : (latest?.state ?? 'idle');
@@ -3445,6 +3498,8 @@ function harnessSourceLabel(kind: import('@hi-harness/contracts').RuntimeKind): 
       return 'OpenCode';
     case 'claude-code':
       return 'Claude Code';
+    case 'qodercn':
+      return 'Qoder CN';
     case 'gemini':
       return 'Gemini CLI';
     case 'dsh':

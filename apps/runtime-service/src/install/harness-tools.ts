@@ -101,6 +101,7 @@ export const harnessKinds = installableHarnessKinds.filter(
     (kind !== 'dsh' &&
       kind !== 'antigravity' &&
       kind !== 'claude-code' &&
+      kind !== 'qodercn' &&
       kind !== 'gemini' &&
       kind !== 'qwen-code') ||
     selectedHarnesses().includes(kind),
@@ -118,15 +119,17 @@ export function qwenCodeSignInCommand(entry: Entry) {
 
 const direct = (command: string): Entry => ({ command, args: [] });
 const executableNames = (kind: InstallKind): readonly string[] =>
-  kind === 'antigravity'
-    ? ['agy', 'antigravity']
-    : kind === 'claude-code'
-      ? ['claude']
-      : kind === 'opencode'
-        ? ['opencode', 'opencode2']
-        : kind === 'qwen-code'
-          ? ['qwen']
-          : [kind];
+  kind === 'qodercn'
+    ? ['qodercn', 'qoderclicn']
+    : kind === 'antigravity'
+      ? ['agy', 'antigravity']
+      : kind === 'claude-code'
+        ? ['claude']
+        : kind === 'opencode'
+          ? ['opencode', 'opencode2']
+          : kind === 'qwen-code'
+            ? ['qwen']
+            : [kind];
 const versions: Record<ManagedInstallKind, string> = {
   dsh: '0.2.2-rc.5',
   pi: '1.5.2',
@@ -137,6 +140,16 @@ const versions: Record<ManagedInstallKind, string> = {
   antigravity: antigravityCliVersion,
   gemini: '0.73.0',
   'qwen-code': '0.30.9',
+  qodercn: '1.2.3',
+};
+// Qoder CN CLI channels/1.2.3/manifest.json
+const qoderCnHashes: Record<string, string> = {
+  'darwin-arm64': '54013bc9afa774bdca6db56646a543a09edd0aa5047221f9e90baf8ddc872faa',
+  'darwin-x64': '3972e7807cdb02fa27eeef4c40e7d02ce1a505b07e85c6255dce30bd7c4089f8',
+  'linux-arm64': '9b1a7950dd5099b8024a8f21c5e0de0bcb695cf43c4948fc2cec5373fa7dcaee',
+  'linux-x64': '880fddd0a843cf8a6386cfac374dce4035198a2f2ea646b2dffef19eba7a68c6',
+  'windows-arm64': '67773395cac309d8ebd7ad33e647f1637ae9199af81fbf04439dc8fc53c6c21e',
+  'windows-x64': 'e47e5998133c8d4a85ff6f7c40357edf4653eee0f0ebc29f824b63b0d74daf07',
 };
 const piHashes: Record<string, string> = {
   'darwin-arm64': '56b5e194d485ced555667b8ba3276157a8272e9ecde9e001e428af80985bdd9b',
@@ -191,6 +204,7 @@ async function isHarnessExecutableFile(command: string) {
 
 function managedEntry(kind: ManagedInstallKind, root: string): Entry {
   if (kind === 'antigravity') return direct(join(root, windows ? 'agy.exe' : 'antigravity'));
+  if (kind === 'qodercn') return direct(join(root, windows ? 'qoderclicn.exe' : 'qoderclicn'));
   if (kind === 'pi') return direct(join(root, 'pi', windows ? 'pi.exe' : 'pi'));
   if (kind === 'opencode') return openCodeEntry(root);
   if (kind === 'claude-code') return claudeCodeEntry(root);
@@ -424,6 +438,25 @@ async function installPackage(
   scratch: string,
   progress: InstallProgress,
 ) {
+  if (kind === 'qodercn') {
+    const hash = qoderCnHashes[platform];
+    if (!hash) throw new Error('harness_install_unsupported');
+    const name = 'qoderclicn-' + platform + (windows ? '.zip' : '.tar.gz');
+    const archive = join(scratch, name);
+    await fetchArchive(
+      progress,
+      'https://static.qoder.com.cn/qoder-cli-cn/releases/' + versions.qodercn + '/' + name,
+      archive,
+      hash,
+      'sha256',
+    );
+    progress.phase('installing', 'extracting');
+    await exec(systemTool('tar'), ['-xf', archive, '-C', stage], {
+      env: installEnvironment(scratch),
+      windowsHide: true,
+    });
+    return;
+  }
   if (kind === 'antigravity') {
     const release = await antigravityRelease(platform);
     // Windows ships a single executable; Unix tarballs extract the `antigravity` binary.
@@ -559,26 +592,34 @@ async function inspectHarness(kind: InstallKind, entry: Entry, signal?: AbortSig
       kind === 'dsh' ||
       kind === 'antigravity' ||
       kind === 'gemini' ||
-      kind === 'qwen-code'
+      kind === 'qwen-code' ||
+      kind === 'qodercn'
     ) {
       return await withPrivateTempDirectory(async (cwd) => {
+        if (signal?.aborted) return;
         const env = installEnvironment(cwd);
         if (kind === 'dsh') {
           env.DSH_HOME = join(cwd, '.dsh');
           env.DSH_TELEMETRY_DISABLED = '1';
         }
         const harness = createHarness(kind, {
+          ...(kind === 'qodercn' && { probeOnly: true }),
           cwd,
           command: entry.command,
           commandArgs: entry.args,
           env,
         });
+        const stop = () => {
+          void harness.dispose().catch(() => {});
+        };
+        signal?.addEventListener('abort', stop, { once: true });
         try {
           const info = await harness.describe();
-          if (info.availability !== 'ready') return;
+          if (signal?.aborted || info.availability !== 'ready') return;
           // The dsh ACP agent reports its plugin version independently of the installed CLI.
           return kind === 'dsh' ? await cliVersion(entry, cwd, env) : info.version;
         } finally {
+          signal?.removeEventListener('abort', stop);
           await harness.dispose();
         }
       });
@@ -966,6 +1007,7 @@ export function createHarnessInstallations(
       kind !== 'opencode' &&
       kind !== 'antigravity' &&
       kind !== 'gemini' &&
+      kind !== 'qodercn' &&
       kind !== 'dsh' &&
       kind !== 'claude-code' &&
       kind !== 'qwen-code'

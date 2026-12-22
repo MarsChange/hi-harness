@@ -1,3 +1,4 @@
+import { QoderCnSetup } from '../harnesses/qodercn-setup.js';
 import { warnOnboardingStyle } from '../settings/assistant-style.js';
 import { Button } from '@heroui/react/button';
 import { FeedbackToast } from '../../ui/result-toast.js';
@@ -105,7 +106,8 @@ function needsProfileProbe(kind: RuntimeKind) {
     kind === 'claude-code' ||
     kind === 'gemini' ||
     kind === 'antigravity' ||
-    kind === 'qwen-code'
+    kind === 'qwen-code' ||
+    kind === 'qodercn'
   );
 }
 
@@ -463,7 +465,7 @@ function AgentSelection({
       }
     | undefined
   >(scan.current?.codexResult);
-  const [drawer, setDrawer] = useState<'codex' | 'claude-code'>();
+  const [drawer, setDrawer] = useState<'codex' | 'claude-code' | 'qodercn'>();
   const [more, setMore] = useState(false);
   const [query, setQuery] = useState('');
   const input = useRef<HTMLInputElement>(null);
@@ -651,6 +653,7 @@ function AgentSelection({
             'opencode',
             'antigravity',
             'gemini',
+            'qodercn',
             'claude-code',
             'dsh',
             'qwen-code',
@@ -720,8 +723,8 @@ function AgentSelection({
       if (desktopIdentity() !== identity) return;
       setMore(false);
       setQuery('');
-      if (kind === 'claude-code' && !wasInstalled) {
-        setDrawer('claude-code');
+      if ((kind === 'claude-code' || kind === 'qodercn') && !wasInstalled) {
+        setDrawer(kind);
         setInstalled((current) => {
           if (current[kind] !== false) return current;
           const next = { ...current };
@@ -922,7 +925,9 @@ function AgentSelection({
         !missing &&
         !repair &&
         ((nativeCodex && !!codex && codex.state !== 'missing') ||
-          (kind === 'claude-code' && installed[kind] === true && !!installed.canManage));
+          ((kind === 'claude-code' || kind === 'qodercn') &&
+            installed[kind] === true &&
+            !!installed.canManage));
       const expanded = configurable && drawer === kind && !checking && !pending;
       function statusText() {
         if (progress) return setupLabel(progress);
@@ -962,7 +967,10 @@ function AgentSelection({
           else void connect(kind);
         } else if (signIn && windowsCliLogin) {
           void configureCodex('login');
-        } else if (configurable && (kind === 'claude-code' || kind === 'codex')) {
+        } else if (
+          configurable &&
+          (kind === 'claude-code' || kind === 'codex' || kind === 'qodercn')
+        ) {
           setDrawer(expanded ? undefined : kind);
         } else if (canConnect) void connect(kind);
       }
@@ -1049,6 +1057,8 @@ function AgentSelection({
                   )}
                   {codex.state === 'failed' && codex.detail && <p>{codex.detail}</p>}
                 </>
+              ) : kind === 'qodercn' ? (
+                <QoderCnSetup disabled={blocked} ready={!!item} onRefreshed={recheck} />
               ) : (
                 <>
                   <p>{t('settings.harnessSettings.claudeCodeSignIn')}</p>

@@ -154,6 +154,26 @@ struct DesktopLocation {
         return id.addingPercentEncoding(withAllowedCharacters: allowed) == encoded
     }
 
+    static func allowsQoderCnRoute(verb: String, path: String) -> Bool {
+        switch verb {
+        case "GET":
+            if path == "/v1/harness-installations/qodercn/status" ||
+                path == "/v1/harness-installations/qodercn/setup" { return true }
+            guard path.hasPrefix("/v1/runtime-profiles?kind=qodercn") else { return false }
+            return path.range(
+                of: #"^/v1/runtime-profiles\?kind=qodercn(?:&view=(?:main|selection)(?:&profileId=[a-zA-Z0-9_-]{1,100})?)?\z"#,
+                options: .regularExpression
+            ) != nil
+        case "POST":
+            return path == "/v1/harness-installations/qodercn/install" ||
+                path == "/v1/harness-installations/qodercn/install/cancel" ||
+                path == "/v1/harness-installations/qodercn/configure" ||
+                path == "/v1/harness-installations/qodercn/configure/cancel"
+        default:
+            return false
+        }
+    }
+
     static func allowsGoalUpdatesV2Route(verb: String, path: String) -> Bool {
         guard verb == "GET", path.utf8.count <= 1024, !path.contains("#") else { return false }
         let parts = path.split(separator: "?", maxSplits: 1, omittingEmptySubsequences: false)

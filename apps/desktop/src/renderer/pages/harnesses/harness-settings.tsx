@@ -16,6 +16,7 @@ import {
 } from '../../host/desktop-bridge.js';
 import { CodexAccount } from './codex-account.js';
 import { OpenCodeLogin } from './opencode-login.js';
+import { QoderCnSetup } from './qodercn-setup.js';
 import { DshSetupCard } from './dsh-setup-card.js';
 import { GeminiSetupCard } from './gemini-setup-card.js';
 import { CliCode } from '../../ui/cli-code.js';
@@ -78,6 +79,7 @@ const descriptions = {
   antigravity: 'settings.harnessSettings.usesYourConfiguredAntigravity',
   gemini: 'settings.harnessSettings.usesYourConfiguredGemini',
   'qwen-code': 'settings.harnessSettings.usesYourConfiguredQwenCode',
+  qodercn: 'settings.harnessSettings.qoderCnDescription',
 } as const;
 export type CodexCliStatus = {
   accountManageable?: boolean;
@@ -761,7 +763,8 @@ export function HarnessSettingsPanel({
         kind === 'antigravity' ||
         kind === 'claude-code' ||
         kind === 'gemini' ||
-        kind === 'qwen-code'
+        kind === 'qwen-code' ||
+        kind === 'qodercn'
           ? client.harnessInstallation(kind).catch(() => undefined)
           : undefined,
       ]);
@@ -783,6 +786,7 @@ export function HarnessSettingsPanel({
         'success',
         (kind === 'opencode' && !connected) ||
           ((kind === 'dsh' ||
+            kind === 'qodercn' ||
             kind === 'antigravity' ||
             kind === 'gemini' ||
             kind === 'qwen-code' ||
@@ -848,7 +852,8 @@ export function HarnessSettingsPanel({
           const isPi = kind === 'pi';
           const isClaudeCode = kind === 'claude-code';
           const isQwenCode = kind === 'qwen-code';
-          const showCliStatus = isDsh || isClaudeCode || isQwenCode;
+          const isQoderCn = kind === 'qodercn';
+          const showCliStatus = isDsh || isClaudeCode || isQwenCode || isQoderCn;
           if (
             showCliStatus &&
             result &&
@@ -1052,6 +1057,7 @@ export function HarnessSettingsPanel({
               return t('settings.harnessSettings.lookingForAvailableCliTools');
             if (installed === false) {
               if (activity?.state === 'error') return t(activity.message, { runtime });
+              if (isQoderCn && localHarnesses?.canManage) return t(descriptions.qodercn);
               return t(
                 localHarnesses?.canManage
                   ? 'settings.harnessSettings.cliMissing'
@@ -1059,6 +1065,7 @@ export function HarnessSettingsPanel({
                 { runtime },
               );
             }
+            if (isQoderCn && installed) return t(descriptions.qodercn);
             if (installed)
               return t(
                 configured.length
@@ -1566,6 +1573,7 @@ export function HarnessSettingsPanel({
                         !isPi &&
                         !isAntigravity &&
                         !isClaudeCode &&
+                        !isQoderCn &&
                         !activity &&
                         !progress &&
                         !incompatible &&
@@ -1619,6 +1627,22 @@ export function HarnessSettingsPanel({
                             }}
                           />
                         )}
+                      {isQoderCn &&
+                        localHarnesses?.canManage &&
+                        installed &&
+                        !job &&
+                        !progress &&
+                        !localError && (
+                          <QoderCnSetup
+                            ready={ready}
+                            disabled={reconnecting || switching || checking}
+                            onRefreshed={() => {
+                              void recheckCli('qodercn');
+                              onModelsChanged();
+                              onProfilesChanged?.();
+                            }}
+                          />
+                        )}
                       {isDsh && (ready || localHarnesses?.[kind]) && !progress && (
                         <DshSetupCard
                           kind={kind}
@@ -1639,6 +1663,7 @@ export function HarnessSettingsPanel({
                         !isDsh &&
                         !isAntigravity &&
                         !isClaudeCode &&
+                        !isQoderCn &&
                         !ready &&
                         setupUnavailable && <p>{t('settings.harnessSettings.setupUnavailable')}</p>}
                       {local && localError && localHarnesses && (
