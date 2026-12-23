@@ -1166,11 +1166,30 @@ test('Qoder CN reuses CLI login, restores Main across restart and isolates side 
   await client.restart();
   const resumed = await client.get(main.conversationId);
   assert.equal(resumed.model.reasoningEffort, 'high');
+  const promptsBeforeResume = (await readFile(join(root, 'prompts.jsonl'), 'utf8'))
+    .trim()
+    .split('\n').length;
   assert.equal(
     await send(main.conversationId, 'follow up', 'second', 'dfmodel high default'),
     original,
   );
   assert.match(await readFile(join(root, 'methods'), 'utf8'), /session\/resume/);
+  const promptsAfterResume = (await readFile(join(root, 'prompts.jsonl'), 'utf8'))
+    .trim()
+    .split('\n')
+    .map((line) => JSON.parse(line));
+  const resumedPrompt = promptsAfterResume[promptsBeforeResume];
+  assert.ok(resumedPrompt, 'Expected resumed prompt to be recorded');
+  assert.doesNotMatch(
+    resumedPrompt,
+    /This is a new underlying session/,
+    'Resuming an existing native Qoder CN session should omit the new-session history preamble',
+  );
+
+  // Installation status checks while signed in must not invalidate cached credentials or break reuse.
+  assert.equal((await client.harnessInstallation(kind)).qodercn, true);
+  assert.equal((await client.harnessInstallation(kind)).qodercn, true);
+  assert.equal((await client.profiles(kind))[0].availability, 'ready');
 
   await client.send(main.conversationId, 'HH_SIMULATE_DISCONNECT', 'drop');
   await t.waitFor(
@@ -1184,9 +1203,21 @@ test('Qoder CN reuses CLI login, restores Main across restart and isolates side 
   );
   // Even across a Runtime Service restart, an unknown_outcome turn must not resume its native session.
   await client.restart();
+  const promptsBeforeRecovery = (await readFile(join(root, 'prompts.jsonl'), 'utf8'))
+    .trim()
+    .split('\n').length;
   const recovered = await send(main.conversationId, 'read receipt', 'read', 'dfmodel high default');
   assert.notEqual(recovered, original);
   assert.equal(await readFile(join(root, 'effects'), 'utf8'), 'once\n');
+  const promptsAfterRecovery = (await readFile(join(root, 'prompts.jsonl'), 'utf8'))
+    .trim()
+    .split('\n')
+    .map((line) => JSON.parse(line));
+  assert.match(
+    promptsAfterRecovery[promptsBeforeRecovery],
+    /This is a new underlying session/,
+    'Starting a fresh session after unknown_outcome should include restored confirmed history',
+  );
   await client.restart();
   assert.equal(
     await send(main.conversationId, 'continue', 'continue', 'dfmodel high default'),
@@ -1203,8 +1234,269 @@ test('Qoder CN reuses CLI login, restores Main across restart and isolates side 
     },
     { timeout: 10000 },
   );
-  // Signing out externally and rechecking status invalidates cached availability.
+  // Signing out externally and checking setup status invalidates cached availability.
   await rm(join(root, 'signed-in'));
   assert.equal((await client.harnessInstallation(kind)).qodercn, true);
+  assert.equal((await client.harnessSetupStatus(kind)).modelReady, false);
   assert.equal((await client.profiles(kind))[0].availability, 'unavailable');
+});
+
+test('Qoder CN side chat blocks persisted unknown_outcome after restart while clean side chats still resume', async (t) => {
+  const root = await mkdtemp(join(tmpdir(), 'hh-qodercn-sidechat-'));
+  const kind = 'qodercn';
+  const script = fileURLToPath(
+    new URL('../../packages/harness-driver-qodercn/tests/fixtures/qodercn.mjs', import.meta.url),
+  );
+  const installations = {
+    discover: async (name) =>
+      name === kind
+        ? { command: process.execPath, args: [script, root, 'ready'], version: '1.2.3' }
+        : undefined,
+  };
+  const client = await startClient(t, root, [{ profileId: kind, kind, cwd: root }], installations);
+  async function sendAndWait(id, text, key) {
+    const replies = (s) => s.messages.filter((m) => m.role === 'assistant');
+    const count = replies(await client.get(id)).length;
+    await client.send(id, text, key);
+    return t.waitFor(
+      async () => {
+        const snapshot = await client.get(id);
+        assert.equal(snapshot.status, 'succeeded');
+        assert.equal(replies(snapshot).length, count + 1);
+        return snapshot.nativeSessionId;
+      },
+      { timeout: 12000 },
+    );
+  }
+
+  const cleanSide = await client.createHistoryDraft(kind, 'qodercn-clean-side');
+  const brokenSide = await client.createHistoryDraft(kind, 'qodercn-broken-side');
+  const cleanNative = await sendAndWait(cleanSide.conversationId, 'clean turn 1', 'clean-1');
+  const brokenNative = await sendAndWait(brokenSide.conversationId, 'broken turn 1', 'broken-1');
+  assert.ok(cleanNative && brokenNative);
+  assert.notEqual(cleanNative, brokenNative);
+
+  // Disconnect after a side-effecting write on brokenSide.
+  await client.send(brokenSide.conversationId, 'HH_SIMULATE_DISCONNECT', 'broken-drop');
+  await t.waitFor(
+    async () => {
+      const snapshot = await client.get(brokenSide.conversationId);
+      assert.equal(snapshot.status, 'failed');
+      assert.equal(snapshot.failureReason, 'runtime_connection_lost');
+      assert.equal(snapshot.runs.at(-1).status, 'unknown_outcome');
+    },
+    { timeout: 10000 },
+  );
+  assert.equal(await readFile(join(root, 'effects'), 'utf8'), 'once\n');
+
+  await client.restart();
+
+  // Unresolved Qoder CN side chat must remain blocked after restart (never resume or replay).
+  const runsBeforeBlocked = (await client.get(brokenSide.conversationId)).runs.length;
+  const methodsBefore = (await readFile(join(root, 'methods'), 'utf8')).trim().split('\n').length;
+  await client.send(brokenSide.conversationId, 'follow up after crash', 'broken-followup');
+  await t.waitFor(
+    async () => {
+      const snapshot = await client.get(brokenSide.conversationId);
+      const followup = snapshot.messages.find((m) => m.clientMessageId === 'broken-followup');
+      assert.ok(followup);
+      assert.equal(snapshot.turnMessageId, followup.id);
+      assert.equal(snapshot.status, 'failed');
+      assert.equal(snapshot.failureReason, 'runtime_connection_lost');
+      assert.equal(snapshot.runId, undefined);
+      assert.equal(snapshot.runs.length, runsBeforeBlocked);
+    },
+    { timeout: 10000 },
+  );
+  assert.equal(await readFile(join(root, 'effects'), 'utf8'), 'once\n');
+  const methodsAfterBlocked = (await readFile(join(root, 'methods'), 'utf8'))
+    .trim()
+    .split('\n').length;
+  assert.equal(methodsAfterBlocked, methodsBefore, 'Blocked side chat must not invoke ACP methods');
+
+  // Clean Qoder CN side chat still resumes its native session ID across restart.
+  assert.equal(await sendAndWait(cleanSide.conversationId, 'clean turn 2', 'clean-2'), cleanNative);
+  assert.match(await readFile(join(root, 'methods'), 'utf8'), /session\/resume/);
+});
+
+test(
+  'Qoder CN retires stale bindings after forced cancellation stops so the next turn succeeds',
+  { timeout: 45000 },
+  async (t) => {
+    const root = await mkdtemp(join(tmpdir(), 'hh-qodercn-cancel-'));
+    const kind = 'qodercn';
+    const script = fileURLToPath(
+      new URL('../../packages/harness-driver-qodercn/tests/fixtures/qodercn.mjs', import.meta.url),
+    );
+    const installations = {
+      discover: async (name) =>
+        name === kind
+          ? { command: process.execPath, args: [script, root, 'ready'], version: '1.2.3' }
+          : undefined,
+    };
+    const client = await startClient(
+      t,
+      root,
+      [{ profileId: kind, kind, cwd: root }],
+      installations,
+      { main: { toolNames: [] } },
+    );
+    const main = await client.main(kind);
+    async function sendAndWait(text, key) {
+      const replies = (s) => s.messages.filter((m) => m.role === 'assistant');
+      const count = replies(await client.get(main.conversationId)).length;
+      await client.send(main.conversationId, text, key);
+      return t.waitFor(
+        async () => {
+          const snapshot = await client.get(main.conversationId);
+          assert.equal(snapshot.status, 'succeeded');
+          assert.equal(replies(snapshot).length, count + 1);
+          return snapshot.nativeSessionId;
+        },
+        { timeout: 12000 },
+      );
+    }
+
+    const first = await sendAndWait('hello', 'turn-1');
+    assert.ok(first);
+
+    // 1. Peer disconnects on session/cancel before acknowledging cancellation.
+    await client.send(main.conversationId, 'DISCONNECT_ON_CANCEL', 'cancel-disconnect');
+    await t.waitFor(
+      async () => {
+        const snapshot = await client.get(main.conversationId);
+        assert.ok(snapshot.events.some(({ event }) => event.type === 'text'));
+      },
+      { timeout: 10000, interval: 50 },
+    );
+    await client.interrupt(main.conversationId);
+    await t.waitFor(
+      async () => {
+        const snapshot = await client.get(main.conversationId);
+        assert.equal(snapshot.status, 'failed');
+        assert.equal(snapshot.failureReason, 'runtime_connection_lost');
+        assert.equal(snapshot.runs.at(-1).status, 'unknown_outcome');
+      },
+      { timeout: 10000 },
+    );
+    const second = await sendAndWait('after disconnect cancel', 'turn-2');
+    assert.ok(second);
+    assert.notEqual(second, first);
+
+    // 2. Peer ignores session/cancel past the cancellation timeout.
+    await client.send(main.conversationId, 'IGNORE_CANCEL', 'cancel-timeout');
+    await t.waitFor(
+      async () => {
+        const snapshot = await client.get(main.conversationId);
+        const lastRunId = snapshot.runs.at(-1)?.runId;
+        assert.ok(
+          lastRunId &&
+            snapshot.events.some(
+              ({ runId, event }) => runId === lastRunId && event.type === 'text',
+            ),
+        );
+      },
+      { timeout: 10000, interval: 50 },
+    );
+    await client.interrupt(main.conversationId);
+    await t.waitFor(
+      async () => {
+        const snapshot = await client.get(main.conversationId);
+        assert.equal(snapshot.status, 'failed');
+        assert.equal(snapshot.failureReason, 'runtime_timeout');
+        assert.equal(snapshot.runs.at(-1).status, 'unknown_outcome');
+      },
+      { timeout: 25000, interval: 100 },
+    );
+    const third = await sendAndWait('after timeout cancel', 'turn-3');
+    assert.ok(third);
+    assert.notEqual(third, second);
+  },
+);
+
+test('Qoder CN completes a Goal rename, progress update, and achievement flow', async (t) => {
+  const root = await mkdtemp(join(tmpdir(), 'hh-qodercn-goal-'));
+  const kind = 'qodercn';
+  const script = fileURLToPath(
+    new URL('../../packages/harness-driver-qodercn/tests/fixtures/qodercn.mjs', import.meta.url),
+  );
+  const installations = {
+    discover: async (name) =>
+      name === kind
+        ? { command: process.execPath, args: [script, root, 'ready'], version: '1.2.3' }
+        : undefined,
+  };
+  const client = await startClient(t, root, [{ profileId: kind, kind, cwd: root }], installations, {
+    goal: { toolNames: ['goals_edit', 'goals_publish_progress'] },
+  });
+  const goal = await client.followGoal({
+    title: 'Initial Qoder CN Goal',
+    description: 'Verify Goal progress and completion on Qoder CN',
+    rules: [],
+  });
+  const { conversationId } = await client.goalConversation(goal.goalId, kind);
+
+  async function runGoalTool(toolName, args, key) {
+    const runsBefore = (await client.get(conversationId)).runs.length;
+    await client.send(conversationId, `CALL_MCP:${toolName}:${JSON.stringify(args)}`, key);
+    const answered = new Set();
+    return t.waitFor(
+      async () => {
+        const snapshot = await client.get(conversationId);
+        if (snapshot.status === 'awaiting_approval') {
+          const approval = snapshot.events.findLast(
+            ({ event }) => event.type === 'approval_required',
+          )?.event;
+          if (approval && !answered.has(approval.approvalRef)) {
+            const label = approval.request.details.toolName ?? approval.request.details.title ?? '';
+            assert.match(label, new RegExp(toolName, 'i'));
+            answered.add(approval.approvalRef);
+            await client.respondApproval(conversationId, approval.approvalRef, 'allow');
+          }
+        }
+        assert.equal(snapshot.status, 'succeeded');
+        assert.equal(snapshot.runs.length, runsBefore + 1);
+        return snapshot;
+      },
+      { timeout: 15000, interval: 60 },
+    );
+  }
+
+  // 1. Rename Goal via goals_edit.
+  const renamedTitle = 'Verified Qoder CN Goal';
+  await runGoalTool(
+    'goals_edit',
+    { goalId: goal.goalId, expectedRevision: goal.revision, patch: { title: renamedTitle } },
+    'goal-rename',
+  );
+  const renamed = await client.goal(goal.goalId);
+  assert.equal(renamed.title, renamedTitle);
+  assert.ok(renamed.revision > goal.revision);
+
+  // 2. Publish a progress update via goals_publish_progress.
+  await runGoalTool(
+    'goals_publish_progress',
+    {
+      goalId: goal.goalId,
+      kind: 'update',
+      summary: 'Qoder CN completed verification steps',
+      force: true,
+    },
+    'goal-progress',
+  );
+
+  // 3. Complete / achieve the Goal via goals_edit.
+  const beforeFinish = await client.goal(goal.goalId);
+  await runGoalTool(
+    'goals_edit',
+    {
+      goalId: goal.goalId,
+      expectedRevision: beforeFinish.revision,
+      patch: { state: 'achieved' },
+    },
+    'goal-achieve',
+  );
+  const achieved = await client.goal(goal.goalId);
+  assert.equal(achieved.state, 'achieved');
+  assert.equal(achieved.title, renamedTitle);
 });

@@ -208,6 +208,7 @@ export interface AcpStartOptions {
   cwd: string;
   env?: Readonly<Record<string, string | undefined>>;
   handshakeTimeoutMs?: number;
+  signal?: AbortSignal;
 }
 
 const maxFrameBytes = 16 * 1024 * 1024;
@@ -281,6 +282,7 @@ export class AcpClient {
     client: AcpClient;
     info: AcpInitializeResult;
   }> {
+    options.signal?.throwIfAborted();
     const child = spawn(options.command, options.args, {
       cwd: options.cwd,
       env: sanitizedEnv(options.env),
@@ -288,16 +290,26 @@ export class AcpClient {
       windowsHide: true,
     });
     const client = new AcpClient(child);
+    const onAbort = () => {
+      void client.stop('runtime_connection_lost').catch(() => {});
+    };
+    options.signal?.addEventListener('abort', onAbort, { once: true });
+    if (options.signal?.aborted) onAbort();
     try {
       const info = await client.request<AcpInitializeResult>(
         'initialize',
         { protocolVersion: 1, clientCapabilities: {} },
         options.handshakeTimeoutMs ?? 30_000,
       );
+      if (options.signal?.aborted) {
+        throw new AcpTransportError('runtime_connection_lost', 'ACP startup cancelled');
+      }
       return { client, info };
     } catch (error) {
       await client.stop().catch(() => {});
       throw error;
+    } finally {
+      options.signal?.removeEventListener('abort', onAbort);
     }
   }
 
@@ -793,6 +805,7 @@ export abstract class AcpSessionDriver implements DriverPort {
   protected probing?: Promise<string | undefined>;
   protected modelDiscovering?: Promise<readonly HarnessModel[]>;
   protected disposed = false;
+  private readonly disposeController = new AbortController();
 
   constructor(
     readonly name: string,
@@ -1012,18 +1025,22 @@ export abstract class AcpSessionDriver implements DriverPort {
     signal?: AbortSignal,
     startContext: Partial<AcpStartContext> = {},
   ): Promise<{ client: AcpClient; info: AcpInitializeResult; env: NodeJS.ProcessEnv }> {
+    const startSignal = signal
+      ? AbortSignal.any([this.disposeController.signal, signal])
+      : this.disposeController.signal;
     const command = this.options.command || this.defaultCommand;
     const args = this.buildStartArgs({
       ...startContext,
       hasTools: Boolean(startContext.hasTools),
     });
-    const env = await this.buildEnv(signal, sessionEnv, cwd);
+    const env = await this.buildEnv(startSignal, sessionEnv, cwd);
     const started = await this.launchClient({
       command,
       args,
       cwd,
       env,
       handshakeTimeoutMs: Math.min(this.options.timeoutMs ?? 30_000, 30_000),
+      signal: startSignal,
     });
     return { ...started, env };
   }
@@ -1747,17 +1764,17 @@ export abstract class AcpSessionDriver implements DriverPort {
         failureDetails: `${this.label} ACP prompt stopped: ${stopReason}`,
       };
     } catch (error) {
-      if (run.cancelled) {
-        return { nativeId: run.id, status: 'cancelled', text };
-      }
       if (error instanceof AcpTransportError) {
-        if (!session.client.alive) session.quarantined = true;
+        session.quarantined = true;
         return {
           nativeId: run.id,
           status: 'unknown',
           text,
           failureReason: error.reason,
         };
+      }
+      if (run.cancelled) {
+        return { nativeId: run.id, status: 'cancelled', text };
       }
       return {
         nativeId: run.id,
@@ -1963,6 +1980,7 @@ export abstract class AcpSessionDriver implements DriverPort {
   async dispose(): Promise<void> {
     if (this.disposed) return;
     this.disposed = true;
+    this.disposeController.abort();
     try {
       await Promise.allSettled([
         ...this.starting,

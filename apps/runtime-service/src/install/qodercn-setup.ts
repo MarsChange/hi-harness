@@ -121,7 +121,10 @@ export function createQoderCnSetupManager(options: {
       probe = await probeLogin(cli);
       if (probe === 'signed_in' || probe === 'signed_out') {
         signedIn = probe === 'signed_in';
-        if (lastConfirmedSignedIn !== undefined && lastConfirmedSignedIn !== signedIn) {
+        if (
+          (lastConfirmedSignedIn !== undefined && lastConfirmedSignedIn !== signedIn) ||
+          (lastConfirmedSignedIn === undefined && !signedIn)
+        ) {
           await options.invalidate().catch(() => {});
         }
         lastConfirmedSignedIn = signedIn;

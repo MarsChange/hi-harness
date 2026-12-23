@@ -138,9 +138,13 @@ test('Gemini driver quarantines session when cancellation times out', async (t) 
   await harness.interrupt(handle.id);
 
   const cancelled = await handle.result;
-  assert.equal(cancelled.status, 'cancelled');
+  assert.equal(cancelled.status, 'unknown');
+  assert.equal(cancelled.failureReason, 'runtime_timeout');
 
-  await assert.rejects(() => harness.run(session.id, 'AFTER_TIMEOUT'), /Native session not bound/);
+  await assert.rejects(
+    () => harness.run(session.id, 'AFTER_TIMEOUT'),
+    /Native execution reconciliation required/,
+  );
 
   const harness2 = createScriptedHarness({ timeoutMs: 250 });
   t.after(() => harness2.dispose());

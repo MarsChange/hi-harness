@@ -7,12 +7,13 @@ import { fileURLToPath } from 'node:url';
 import { createHarness } from '@hi-harness/harness-adapter';
 
 const fixture = fileURLToPath(new URL('./fixtures/qodercn.mjs', import.meta.url));
-async function driver(t, scenario = 'ready') {
+async function driver(t, scenario = 'ready', extraOptions = {}) {
   const cwd = await mkdtemp(join(tmpdir(), 'hh-qodercn-'));
   const h = createHarness('qodercn', {
     cwd,
     command: process.execPath,
     commandArgs: [fixture, cwd, scenario],
+    ...extraOptions,
   });
   t.after(async () => {
     await h.dispose();
@@ -177,4 +178,36 @@ test('Qoder CN asks for HTTP MCP approval, cancels streaming and never resubmits
     5,
   );
   assert.equal(writes, 2);
+});
+
+test('Qoder CN preserves unknown outcome on ignored cancellation and disconnect-on-cancel and retires the session', async (t) => {
+  const { h } = await driver(t, 'ready', { timeoutMs: 250 });
+
+  for (const [prompt, expectedReason] of [
+    ['IGNORE_CANCEL', 'runtime_timeout'],
+    ['DISCONNECT_ON_CANCEL', 'runtime_connection_lost'],
+  ]) {
+    const session = await h.createConversation({ permission: 'ask' });
+    const run = h.startRun(session.id, prompt);
+    for await (const event of run.events()) {
+      if (event.type === 'text.delta') {
+        await h.interrupt(run.id);
+        break;
+      }
+    }
+    const result = await run.result;
+    assert.equal(result.status, 'unknown', `Expected unknown for ${prompt}`);
+    assert.equal(result.failureReason, expectedReason, `Expected ${expectedReason} for ${prompt}`);
+    assert.equal(h.getSession(session.id).outcomeUnknown, true);
+    await assert.rejects(
+      h.run(session.id, 'after-forced-stop'),
+      /Native execution reconciliation required/,
+    );
+
+    // A fresh session on the same driver remains usable after the forced stop.
+    const fresh = await h.createConversation({ permission: 'ask' });
+    assert.notEqual(fresh.nativeId, session.nativeId);
+    const next = await h.run(fresh.id, 'healthy');
+    assert.equal(next.status, 'completed');
+  }
 });

@@ -54,6 +54,18 @@ export class QoderCnDriver extends AcpSessionDriver {
     this.probeOnly = options.probeOnly === true;
   }
 
+  protected override async buildEnv(
+    signal: AbortSignal | undefined,
+    sessionEnv: Snapshot['env'],
+    cwd: string,
+  ): Promise<NodeJS.ProcessEnv> {
+    // Keep discovery strictly inside the caller's allowlisted environment.
+    if (this.probeOnly && this.options.env) {
+      return { ...this.options.env, ...sessionEnv };
+    }
+    return super.buildEnv(signal, sessionEnv, cwd);
+  }
+
   protected override buildStartArgs({
     modelId,
     reasoningEffort,
@@ -242,7 +254,8 @@ export class QoderCnDriver extends AcpSessionDriver {
   async prepareRun(id: string) {
     const session = this.sessions.get(id);
     if (!session) throw new Error('Native session not found');
-    if (!session.client.alive || session.quarantined) await this.resume(id, session.snapshot);
+    if (session.quarantined) throw new Error('Qoder CN session retired after cancellation');
+    if (!session.client.alive) await this.resume(id, session.snapshot);
   }
 
   override async setModel(id: string, model?: ModelSelection) {

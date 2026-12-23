@@ -85,6 +85,14 @@ interface NativeRecord {
   backgroundBudgetStage?: ContextPack['backgroundBudgetStage'];
   memoryContext?: MemoryContextWindow;
   compactionCount?: number;
+  continuationKey?: string;
+}
+
+interface SessionContinuationRecord {
+  profileId: string;
+  kind: string;
+  nativeSessionId: string;
+  continuationKey: string;
 }
 
 /** Last known-sent input within an active Run, not proof that its work has completed. */
@@ -117,6 +125,8 @@ interface LiveSession {
   unconfirmedRunId?: string;
   /** Session context last sent in full to this native session. */
   continuationKey?: string;
+  /** Verified continuation key carried across restart for a resumed native session. */
+  resumedContinuationKey?: string;
   /** Successful input, scoped to this exact native session; lost sessions start from full state. */
   goalContextSnapshot?: GoalContextSnapshot;
   /** null means the live native session compacted and needs the current hi harness state again. */
@@ -127,6 +137,7 @@ interface LiveSession {
 const records = 'conversation-runs';
 const budgetFeedback = 'conversation-budget-feedback';
 const memoryContextCollection = 'conversation-memory-context';
+const sessionContinuationCollection = 'conversation-session-continuation';
 
 function liftMemoryWindow(hashes?: readonly string[]): MemoryContextWindow | undefined {
   if (!hashes) return undefined;
@@ -580,13 +591,44 @@ export function createRuntimeConversationService(options: RuntimeConversationOpt
       async (tx) => (await tx.get<ConversationSession[]>(sessionsCollection, id))?.value ?? [],
     );
   }
+  async function hasPersistedUnresolvedSession(
+    tx: StorageTransaction,
+    conversationId: string,
+    sessionIds: ReadonlySet<string>,
+  ): Promise<boolean> {
+    const work = await tx.conversationRows<Work>({
+      kind: 'work',
+      conversationId,
+      unresolvedOutcome: true,
+    });
+    if (!work.length) return false;
+    const runIds = work
+      .map(({ value }) => value.view.runId)
+      .filter((runId): runId is string => typeof runId === 'string');
+    const runs = runIds.length ? await tx.getConversationRuns(runIds) : [];
+    if (
+      runs.some(
+        (record) =>
+          record &&
+          sessionIds.has(record.value.sessionId) &&
+          record.value.status === 'unknown_outcome',
+      )
+    )
+      return true;
+    return work.some(({ value }) => {
+      if (!value.view.runId) return value.view.state === 'unknown_outcome';
+      const run = runs.find((record) => record?.value.runId === value.view.runId)?.value;
+      return !run || sessionIds.has(run.sessionId);
+    });
+  }
   async function managedQoderCnSession(
     context: RequestContext,
     id: string,
     profileId: string,
-  ): Promise<ConversationSession | undefined> {
+  ): Promise<{ session: ConversationSession; continuationKey?: string } | undefined> {
     return options.storage.transaction(context, async (tx) => {
-      const managed = (await tx.get<ConversationSession[]>(sessionsCollection, id))?.value.at(-1);
+      const sessions = (await tx.get<ConversationSession[]>(sessionsCollection, id))?.value ?? [];
+      const managed = sessions.at(-1);
       if (
         !managed ||
         managed.profileId !== profileId ||
@@ -594,30 +636,23 @@ export function createRuntimeConversationService(options: RuntimeConversationOpt
         managed.endedAt
       )
         return undefined;
-      const work = await tx.conversationRows<Work>({
-        kind: 'work',
-        conversationId: id,
-        unresolvedOutcome: true,
-      });
-      if (!work.length) return managed;
-      const runIds = work
-        .map(({ value }) => value.view.runId)
-        .filter((runId): runId is string => typeof runId === 'string');
-      const runs = runIds.length ? await tx.getConversationRuns(runIds) : [];
-      if (
-        runs.some(
-          (record) =>
-            record?.value.sessionId === managed.sessionId &&
-            record.value.status === 'unknown_outcome',
-        )
-      )
-        return undefined;
-      const unconfirmedTurn = work.some(({ value }) => {
-        if (!value.view.runId) return value.view.state === 'unknown_outcome';
-        const run = runs.find((record) => record?.value.runId === value.view.runId)?.value;
-        return !run || run.sessionId === managed.sessionId;
-      });
-      return unconfirmedTurn ? undefined : managed;
+      const relatedIds = new Set(
+        sessions
+          .filter((item) => item.nativeSessionId === managed.nativeSessionId)
+          .map((item) => item.sessionId),
+      );
+      if (await hasPersistedUnresolvedSession(tx, id, relatedIds)) return undefined;
+      const storedContinuation = await tx.get<SessionContinuationRecord>(
+        sessionContinuationCollection,
+        id,
+      );
+      const continuationKey =
+        storedContinuation?.value.profileId === managed.profileId &&
+        storedContinuation.value.kind === managed.kind &&
+        storedContinuation.value.nativeSessionId === managed.nativeSessionId
+          ? storedContinuation.value.continuationKey
+          : undefined;
+      return { session: managed, ...(continuationKey !== undefined && { continuationKey }) };
     });
   }
   function liveContinuationSession(
@@ -795,6 +830,22 @@ export function createRuntimeConversationService(options: RuntimeConversationOpt
       const latest = last ?? root;
       const switched =
         latest && (latest.profileId !== profileId || (last && last.kind !== selectedProfile.kind));
+      if (
+        !freshRunId &&
+        conversation.purpose === 'history' &&
+        !switched &&
+        last?.kind === 'qodercn'
+      ) {
+        const relatedIds = new Set(
+          history
+            .filter((item) => item.nativeSessionId === last.nativeSessionId)
+            .map((item) => item.sessionId),
+        );
+        const unresolved = await options.storage.transaction(context, (tx) =>
+          hasPersistedUnresolvedSession(tx, id, relatedIds),
+        );
+        if (unresolved) throw new Error(unconfirmedExecution);
+      }
       // Qoder CN stores managed sessions across restarts. An unresolved live
       // writer or persisted unknown_outcome turn keeps its own binding, so the
       // next explicit input starts fresh from confirmed history.
@@ -806,7 +857,7 @@ export function createRuntimeConversationService(options: RuntimeConversationOpt
         context.principalId === context.scope.accountId
           ? await managedQoderCnSession(context, id, profileId)
           : undefined;
-      const binding = switched ? undefined : (latest ?? managed);
+      const binding = switched ? undefined : (latest ?? managed?.session);
       const historyRoot =
         selectedProfile.kind === 'codex' &&
         !switched &&
@@ -907,9 +958,17 @@ export function createRuntimeConversationService(options: RuntimeConversationOpt
         await adapter.closeSession(session);
         throw error;
       }
+      const resumedContinuationKey =
+        !switched &&
+        !latest &&
+        managed?.continuationKey !== undefined &&
+        session.nativeSessionId === managed.session.nativeSessionId
+          ? managed.continuationKey
+          : undefined;
       live.set(key, {
         ...(switched && { pendingHandoff: true as const }),
         ...(transcript && { transcript }),
+        ...(resumedContinuationKey !== undefined && { resumedContinuationKey }),
         adapter,
         session,
         view,
@@ -1039,6 +1098,12 @@ export function createRuntimeConversationService(options: RuntimeConversationOpt
           delete ledger.memoryContext;
           const storedMemory = await tx.get(memoryContextCollection, detail.run.conversationId);
           if (storedMemory) await tx.delete(memoryContextCollection, detail.run.conversationId);
+          const storedContinuation = await tx.get(
+            sessionContinuationCollection,
+            detail.run.conversationId,
+          );
+          if (storedContinuation)
+            await tx.delete(sessionContinuationCollection, detail.run.conversationId);
         }
         if (event.type === 'terminal' && event.state === 'succeeded' && ledger.memoryContext) {
           const storedMemory = await tx.get<MemoryContextWindow>(
@@ -1049,6 +1114,22 @@ export function createRuntimeConversationService(options: RuntimeConversationOpt
             id: detail.run.conversationId,
             expectedRevision: storedMemory?.revision ?? null,
             value: ledger.memoryContext,
+          });
+        }
+        if (event.type === 'terminal' && event.state === 'succeeded' && ledger.continuationKey) {
+          const storedContinuation = await tx.get<SessionContinuationRecord>(
+            sessionContinuationCollection,
+            detail.run.conversationId,
+          );
+          await tx.put(sessionContinuationCollection, {
+            id: detail.run.conversationId,
+            expectedRevision: storedContinuation?.revision ?? null,
+            value: {
+              profileId: detail.session.profileId,
+              kind: detail.session.kind,
+              nativeSessionId: detail.session.nativeSessionId,
+              continuationKey: ledger.continuationKey,
+            },
           });
         }
         if (
@@ -1346,9 +1427,18 @@ export function createRuntimeConversationService(options: RuntimeConversationOpt
         request.trigger ?? { kind: 'human', messageId: request.triggerMessageId },
       );
       const entry = live.get(sessionKey);
+      const resumedContinuation =
+        !fresh &&
+        request.historyMode !== 'restore' &&
+        request.context.continuation !== undefined &&
+        request.context.continuationKey !== undefined &&
+        entry?.view === session &&
+        entry.resumedContinuationKey === request.context.continuationKey;
+      if (entry?.resumedContinuationKey !== undefined) delete entry.resumedContinuationKey;
       // Reading session history above can yield to a session replacement or configuration change.
       const continued =
-        !!entry && entry.view === session && matchingContinuation(incremental) === entry;
+        resumedContinuation ||
+        (!!entry && entry.view === session && matchingContinuation(incremental) === entry);
       if (incremental && !continued) throw new ContinuationUnavailable();
       const memoryWindow = extractMemoryWindow(request.context, continued);
       const ledger: NativeRecord = {
@@ -1357,6 +1447,9 @@ export function createRuntimeConversationService(options: RuntimeConversationOpt
         requestHash: hash(request),
         ...(!fresh && request.context.backgroundBudgetStage
           ? { backgroundBudgetStage: request.context.backgroundBudgetStage }
+          : {}),
+        ...(!fresh && !request.background && request.context.continuationKey !== undefined
+          ? { continuationKey: request.context.continuationKey }
           : {}),
         ...(memoryWindow ? { memoryContext: memoryWindow } : {}),
         binding,

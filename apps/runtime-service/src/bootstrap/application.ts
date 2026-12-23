@@ -2949,8 +2949,6 @@ async function startWithProvider(
                   kind,
                   await acpEntryIdentity(entry, { kind }),
                 );
-                if (kind === 'qodercn')
-                  await nativeRuntime?.runtimes.invalidateManagedCredentials('qodercn');
               } else if (requestedKind && (!entry || entry.unsupportedOpenCode))
                 await nativeRuntime?.runtimes.invalidateManagedEntry(kind);
               status[kind] = Boolean(entry && !entry.unsupportedOpenCode);

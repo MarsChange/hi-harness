@@ -29,7 +29,7 @@ const option = (flag) => (args.includes(flag) ? args[args.indexOf(flag) + 1] : u
 const model = option('--model') ?? 'auto';
 const effort = option('--reasoning-effort') ?? 'xhigh';
 const send = (msg) => console.log(JSON.stringify({ jsonrpc: '2.0', ...msg }));
-let sessionId, server, promptId, pending;
+let sessionId, server, promptId, pending, cancelMode;
 function text(value) {
   send({
     method: 'session/update',
@@ -127,14 +127,43 @@ for await (const line of createInterface({ input: process.stdin })) {
     send({ id, result: {} });
   } else if (method === 'session/prompt') {
     promptId = id;
+    cancelMode = undefined;
     writeFileSync(join(root, sessionId), 'ok');
-    const input = params.prompt.filter((b) => b.type === 'text').at(-1).text;
+    const textBlocks = params.prompt.filter((b) => b.type === 'text').map((b) => b.text);
+    const input = textBlocks.at(-1);
+    appendFileSync(join(root, 'prompts.jsonl'), JSON.stringify(textBlocks.join('\n')) + '\n');
     const link = params.prompt.find((b) => b.type === 'resource_link');
+    const mcpMatch = /CALL_MCP:([a-zA-Z0-9_]+):(\{[^\n]*\})/.exec(input);
     if (input.includes('HH_SIMULATE_DISCONNECT')) {
       appendFileSync(join(root, 'effects'), 'once\n');
       process.exit(1);
     }
-    if (input === 'FAIL_QUOTA_403') {
+    if (input.includes('IGNORE_CANCEL')) {
+      cancelMode = 'ignore';
+      text('partial');
+    } else if (input.includes('DISCONNECT_ON_CANCEL')) {
+      cancelMode = 'disconnect';
+      text('partial');
+    } else if (mcpMatch) {
+      pending = { tool: mcpMatch[1], arguments: JSON.parse(mcpMatch[2]) };
+      send({
+        id: 'approval',
+        method: 'session/request_permission',
+        params: {
+          sessionId,
+          toolCall: {
+            toolCallId: randomUUID(),
+            title: `Allow MCP tool hh/${pending.tool}?`,
+            kind: 'other',
+            rawInput: { toolName: `mcp__hh__${pending.tool}`, arguments: pending.arguments },
+          },
+          options: [
+            { optionId: 'reject', kind: 'reject_once' },
+            { optionId: 'allow', kind: 'allow_once' },
+          ],
+        },
+      });
+    } else if (input === 'FAIL_QUOTA_403') {
       send({
         id,
         error: { code: 403, message: 'Access denied; pricingUrl: https://qoder.com/pricing' },
@@ -176,6 +205,8 @@ for await (const line of createInterface({ input: process.stdin })) {
       finish('denied');
       continue;
     }
+    const toolName = typeof pending === 'object' ? pending.tool : 'record_marker';
+    const toolArgs = typeof pending === 'object' ? pending.arguments : {};
     const response = await fetch(server.url, {
       method: 'POST',
       headers: {
@@ -186,13 +217,15 @@ for await (const line of createInterface({ input: process.stdin })) {
         jsonrpc: '2.0',
         id: 1,
         method: 'tools/call',
-        params: { name: 'record_marker', arguments: {} },
+        params: { name: toolName, arguments: toolArgs },
       }),
     });
     const reply = await response.json();
     if (pending === 'DISCONNECT') process.exit(1);
-    finish(reply.result.content[0].text);
-  } else if (method === 'session/cancel')
+    finish(reply.result?.content?.[0]?.text ?? JSON.stringify(reply));
+  } else if (method === 'session/cancel') {
+    if (cancelMode === 'ignore') continue;
+    if (cancelMode === 'disconnect') process.exit(1);
     send({ id: promptId, result: { stopReason: 'cancelled' } });
-  else send({ id, error: { code: -32601, message: 'Unsupported method' } });
+  } else send({ id, error: { code: -32601, message: 'Unsupported method' } });
 }
