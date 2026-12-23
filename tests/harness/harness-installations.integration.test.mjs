@@ -24,6 +24,7 @@ import {
   saveGeminiApiKey,
   geminiLaunch,
 } from '../../apps/runtime-service/dist/install/gemini-setup.js';
+import { createQoderCnSetupManager } from '../../apps/runtime-service/dist/install/qodercn-setup.js';
 import { provisionBundledCodex } from '../../apps/runtime-service/dist/install/codex.js';
 import { piCli } from '../fixtures/pi-cli.mjs';
 import { cliFixture, cliName } from '../support/cli-fixture.mjs';
@@ -299,6 +300,100 @@ test('Qoder CN discovery verifies the CN peer before login and accepts both comm
     'initialize',
     'initialize',
   ]);
+});
+
+test('Qoder CN setup separates failed status probes from confirmed sign-out transitions', async (t) => {
+  const root = await temporary(t);
+  const modeFile = join(root, 'mode');
+  const loginLog = join(root, 'logins');
+  const cli = join(root, 'qoder-status-fixture.mjs');
+  await writeFile(
+    cli,
+    `import { appendFileSync, readFileSync, writeFileSync } from 'node:fs';
+const [modeFile, loginLog, ...args] = process.argv.slice(2);
+const mode = readFileSync(modeFile, 'utf8').trim();
+if (args[0] === 'status') {
+  if (mode === 'signed-in') {
+    console.log(JSON.stringify({ logged_in: true }));
+    process.exit(0);
+  }
+  if (mode === 'signed-out') {
+    console.log(JSON.stringify({ logged_in: false }));
+    process.exit(0);
+  }
+  if (mode === 'malformed') {
+    console.log('not-json');
+    process.exit(0);
+  }
+  if (mode === 'missing-bool') {
+    console.log(JSON.stringify({ ok: true }));
+    process.exit(0);
+  }
+  process.exit(2);
+}
+if (args[0] === 'login') {
+  appendFileSync(loginLog, 'login\\n');
+  writeFileSync(modeFile, 'signed-in');
+  process.exit(0);
+}
+process.exit(1);
+`,
+  );
+  let invalidations = 0;
+  const entry = { command: process.execPath, args: [cli, modeFile, loginLog] };
+  const manager = createQoderCnSetupManager({
+    discover: async () => entry,
+    localRuntime: true,
+    invalidate: async () => {
+      invalidations++;
+    },
+  });
+  t.after(() => manager.dispose());
+
+  const loginCount = async () =>
+    (await readFile(loginLog, 'utf8').catch(() => '')).trim().split('\n').filter(Boolean).length;
+
+  // 1. Confirmed signed-in probe establishes baseline without invalidating.
+  await writeFile(modeFile, 'signed-in');
+  assert.equal((await manager.status()).modelReady, true);
+  assert.equal(invalidations, 0);
+
+  // 2. Transient probe failures (exit error, malformed output, missing boolean) must neither
+  // invalidate cached runtime connections nor launch a login subprocess.
+  for (const mode of ['exit-error', 'malformed', 'missing-bool']) {
+    await writeFile(modeFile, mode);
+    const failedStatus = await manager.status();
+    assert.equal(failedStatus.installed, true);
+    assert.equal(failedStatus.modelReady, false);
+    assert.equal(invalidations, 0, `Unexpected invalidation on ${mode}`);
+
+    const failedStart = await manager.start();
+    assert.equal(failedStart.status, 'failed');
+    assert.equal(failedStart.setup.actionPending, false);
+    assert.equal(invalidations, 0, `Unexpected invalidation on start() during ${mode}`);
+    assert.equal(await loginCount(), 0, `Unexpected login subprocess during ${mode}`);
+  }
+
+  // 3. Returning to confirmed signed-in preserves baseline with zero spurious invalidation.
+  await writeFile(modeFile, 'signed-in');
+  assert.equal((await manager.status()).modelReady, true);
+  assert.equal(invalidations, 0);
+  assert.equal(await loginCount(), 0);
+
+  // 4. Confirmed signed-out triggers a single invalidation and allows start() to launch login.
+  await writeFile(modeFile, 'signed-out');
+  assert.equal((await manager.status()).modelReady, false);
+  assert.equal(invalidations, 1);
+  assert.equal((await manager.status()).modelReady, false);
+  assert.equal(invalidations, 1);
+
+  const started = await manager.start();
+  assert.equal(started.status, 'started');
+  await t.waitFor(async () => assert.equal((await manager.status()).modelReady, true), {
+    timeout: 10_000,
+  });
+  assert.equal(await loginCount(), 1);
+  assert.equal(invalidations, 2);
 });
 
 test('discovery reuses an earlier managed CLI and keeps Runtime credentials out of probes', async (t) => {

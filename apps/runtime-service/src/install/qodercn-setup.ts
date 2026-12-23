@@ -8,6 +8,7 @@ import { localHarnessEnvironment } from '../launch/environment.js';
 
 const exec = promisify(execFile);
 type Entry = { command: string; args: string[] };
+type ProbeResult = 'signed_in' | 'signed_out' | 'failed';
 
 function terminateChild(child: ChildProcess): Promise<void> {
   if (child.exitCode !== null || child.signalCode !== null) return Promise.resolve();
@@ -33,7 +34,7 @@ export function createQoderCnSetupManager(options: {
   let pending: { id: number; cancel(): Promise<void>; done: Promise<void> } | undefined;
   let generation = 0;
   let disposed = false;
-  let lastSignedIn: boolean | undefined;
+  let lastConfirmedSignedIn: boolean | undefined;
 
   function runStatus(entry: Entry) {
     return withPrivateTempDirectory(async (cwd) => {
@@ -46,6 +47,16 @@ export function createQoderCnSetupManager(options: {
       });
       return stdout;
     });
+  }
+
+  async function probeLogin(entry: Entry): Promise<ProbeResult> {
+    try {
+      const parsed = JSON.parse(await runStatus(entry)) as { logged_in?: unknown } | null;
+      if (typeof parsed?.logged_in !== 'boolean') return 'failed';
+      return parsed.logged_in ? 'signed_in' : 'signed_out';
+    } catch {
+      return 'failed';
+    }
   }
 
   function startLoginProcess(entry: Entry, id: number) {
@@ -79,7 +90,10 @@ export function createQoderCnSetupManager(options: {
       }
       const [code] = await once(proc, 'close');
       clearTimeout(timer);
-      if (!aborted && !disposed && code === 0) await options.invalidate();
+      if (!aborted && !disposed && code === 0) {
+        lastConfirmedSignedIn = true;
+        await options.invalidate();
+      }
     })
       .catch(() => {
         // The next status probe reports a failed or cancelled login.
@@ -93,39 +107,51 @@ export function createQoderCnSetupManager(options: {
 
   // The CLI opens the browser. Its output may contain a one-time URL or
   // account details, so only the login boolean crosses the Gateway.
-  async function status(entry?: Entry): Promise<NativeCliSetupStatus> {
+  // Keep confirmed credential state distinct from transient probe failures so a
+  // failed `status -o json` call never invalidates cached connections or starts login.
+  async function inspect(entry?: Entry): Promise<{
+    setup: NativeCliSetupStatus;
+    probe: ProbeResult | 'skipped';
+  }> {
     const local = options.localRuntime && !disposed;
     const cli = local ? (entry ?? (await options.discover())) : undefined;
+    let probe: ProbeResult | 'skipped' = 'skipped';
     let signedIn = false;
     if (cli && !pending) {
-      try {
-        signedIn = JSON.parse(await runStatus(cli))?.logged_in === true;
-      } catch {
-        signedIn = false;
+      probe = await probeLogin(cli);
+      if (probe === 'signed_in' || probe === 'signed_out') {
+        signedIn = probe === 'signed_in';
+        if (lastConfirmedSignedIn !== undefined && lastConfirmedSignedIn !== signedIn) {
+          await options.invalidate().catch(() => {});
+        }
+        lastConfirmedSignedIn = signedIn;
       }
-      if (lastSignedIn !== undefined && lastSignedIn !== signedIn) {
-        await options.invalidate().catch(() => {});
-      }
-      lastSignedIn = signedIn;
     }
     return {
-      kind: 'qodercn',
-      installed: !!cli,
-      localRuntime: local,
-      canManage: local,
-      actionPending: !!pending,
-      providerConfigured: signedIn,
-      modelReady: signedIn,
-      host: local ? hostname() : '',
-      user: '',
+      probe,
+      setup: {
+        kind: 'qodercn',
+        installed: !!cli,
+        localRuntime: local,
+        canManage: local,
+        actionPending: !!pending,
+        providerConfigured: signedIn,
+        modelReady: signedIn,
+        host: local ? hostname() : '',
+        user: '',
+      },
     };
+  }
+
+  async function status(entry?: Entry): Promise<NativeCliSetupStatus> {
+    return (await inspect(entry)).setup;
   }
 
   async function start(): Promise<NativeCliActionResult> {
     const startedGeneration = generation;
     const entry = options.localRuntime && !disposed ? await options.discover() : undefined;
-    const setup = await status(entry);
-    if (!entry || disposed) return { status: 'failed', setup };
+    const { setup, probe } = await inspect(entry);
+    if (!entry || disposed || probe === 'failed') return { status: 'failed', setup };
     if (startedGeneration !== generation) return { status: 'cancelled', setup };
     if (setup.modelReady) {
       await options.invalidate();
@@ -148,9 +174,11 @@ export function createQoderCnSetupManager(options: {
     status: () => status(),
     start,
     async cancel(): Promise<NativeCliActionResult> {
+      const hadPending = !!pending;
       await stop();
-      await options.invalidate().catch(() => {});
-      return { status: 'cancelled', setup: await status() };
+      const { setup } = await inspect();
+      if (hadPending) await options.invalidate().catch(() => {});
+      return { status: 'cancelled', setup };
     },
     async dispose() {
       disposed = true;
