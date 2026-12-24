@@ -49,6 +49,12 @@ if (actions.forkConversation.available) {
 }
 ```
 
+## Antigravity reply tool
+
+When a session includes `request_output`, the driver asks Antigravity to preload its schema. The model can call `mcp_hh_request_output` directly without first reading the schema file. Other tools keep the CLI’s default loading behavior.
+
+Keep using `request_output` in `toolNames` and SDK tool events. The driver also handles the CLI’s on-demand `call_mcp_tool` path. Preloading does not change which tools the session can use.
+
 ## OpenCode tool arguments
 
 OpenCode publishes tool arguments from the registered JSON Schemas. A string field can declare `format: "uri"` or combine multiple patterns with `allOf`. Local references can point to either draft-07 `definitions` or `$defs`, including recursive definitions. The native tool host validates each call against the original schema.

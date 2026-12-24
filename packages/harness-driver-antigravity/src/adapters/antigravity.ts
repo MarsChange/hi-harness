@@ -6,6 +6,7 @@ import {
   findAcpModelConfig,
   type AcpClient,
   type AcpInitializeResult,
+  type AcpMcpBridgeOptions,
   type AcpModeInfo,
   type AcpSessionResult,
   type AcpStartOptions,
@@ -14,6 +15,8 @@ import type { RunFailureReason, Snapshot, TokenUsage } from '@hi-harness/harness
 import type { AntigravityOptions } from '@hi-harness/harness-driver-antigravity/contract';
 import { AntigravityKeySettings } from './antigravity-settings.js';
 export type { AntigravityOptions } from '@hi-harness/harness-driver-antigravity/contract';
+
+const replyTool = 'request_output';
 
 function supportsAntigravitySteer(
   version: string | undefined,
@@ -50,6 +53,23 @@ export class AntigravityDriver extends AcpSessionDriver {
       args.push('--process-per-session');
     }
     return args;
+  }
+
+  protected override mcpBridgeOptions(): AcpMcpBridgeOptions {
+    return {
+      ...super.mcpBridgeOptions(),
+      // agy 1.5.26+ defers ACP tools by default. User-facing turns need this schema up front.
+      toolMetadata: (name) => (name === replyTool ? { 'antigravity/alwaysLoad': true } : undefined),
+    };
+  }
+
+  protected override isHostMcpToolCall(
+    update: Record<string, unknown>,
+    tools: Snapshot['tools'],
+  ): boolean {
+    // Direct calls use the native MCP name for both permission requests and tool updates.
+    if (update.name === `mcp_hh_${replyTool}`) return tools.some((tool) => tool.name === replyTool);
+    return super.isHostMcpToolCall(update, tools);
   }
 
   protected override mapFailureReason(error: unknown): RunFailureReason {

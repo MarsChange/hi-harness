@@ -49,6 +49,12 @@ if (actions.forkConversation.available) {
 }
 ```
 
+## Antigravity 回复工具
+
+会话挂载了 `request_output` 时，驱动会请求 Antigravity 预加载它的参数定义。模型可以直接调用 `mcp_hh_request_output`，无需先读取工具定义文件。其他工具沿用 CLI 的默认加载方式。
+
+在 `toolNames` 和 SDK 工具事件中仍使用 `request_output`。驱动也兼容 CLI 通过 `call_mcp_tool` 按需调用的方式。预加载不会改变会话可用的工具范围。
+
 ## OpenCode 工具参数
 
 OpenCode 根据已注册的 JSON Schema 发布工具参数。字符串字段可以声明 `format: "uri"`，也可以通过 `allOf` 组合多条正则约束。本地引用可以指向 draft-07 的 `definitions` 或 `$defs`，也支持递归定义。工具宿主会按原始 schema 校验每次调用的参数。

@@ -447,6 +447,7 @@ type ToolInvoker = Parameters<DriverPort['run']>[2];
 export interface AcpMcpBridgeOptions {
   serverName?: string;
   callIdPrefix?: string;
+  toolMetadata?: (name: string) => Record<string, Json> | undefined;
   transformInputSchema?: (schema: Record<string, unknown>) => Record<string, unknown>;
 }
 
@@ -570,6 +571,7 @@ export class AcpMcpHttpBridge {
           tools: this.tools.map((tool) => ({
             name: tool.name,
             description: tool.description,
+            ...optional('_meta', this.options.toolMetadata?.(tool.name)),
             inputSchema: this.options.transformInputSchema
               ? this.options.transformInputSchema(tool.inputSchema)
               : { ...tool.inputSchema, type: 'object' },

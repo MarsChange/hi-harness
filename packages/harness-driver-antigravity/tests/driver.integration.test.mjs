@@ -88,6 +88,54 @@ test('Antigravity driver discovers version, models, runs turns with systemPrompt
   await harness.closeSession(session.id);
 });
 
+test('Antigravity combines a lazy task query with a direct reply only when mounted', async (t) => {
+  const harness = createScriptedHarness();
+  t.after(() => harness.dispose());
+  harness.mount({
+    id: 'hh-tools',
+    version: '1',
+    tools: ['request_output', 'tasks_list'].map((name) => ({
+      name,
+      description: name,
+      inputSchema: { type: 'object', properties: { text: { type: 'string' } } },
+      execute: async (input) =>
+        name === 'tasks_list' ? { title: 'Review samples' } : { received: input.text },
+    })),
+  });
+  async function reply(toolNames) {
+    const session = await harness.createConversation({ permission: 'ask', toolNames });
+    const run = harness.startRun(session.id, 'CALL_REPLY');
+    const events = [];
+    let approvals = 0;
+    for await (const e of run.events()) {
+      if (e.type === 'approval.requested') {
+        approvals++;
+        await harness.respondApproval(run.id, e.request.id, 'deny');
+      }
+      if (e.type === 'tool.started' || e.type === 'tool.completed')
+        events.push([e.type, e.source, e.name]);
+    }
+    const result = await run.result;
+    await harness.closeSession(session.id);
+    assert.equal(result.status, 'completed');
+    return { events, approvals, ...JSON.parse(result.text) };
+  }
+  const mounted = await reply(['request_output', 'tasks_list']);
+  assert.deepEqual(mounted.eager, ['request_output']);
+  assert.equal(mounted.approvals, 0);
+  assert.deepEqual(JSON.parse(mounted.reply), { received: 'Review samples' });
+  assert.deepEqual(mounted.events, [
+    ['tool.started', 'sdk', 'tasks_list'],
+    ['tool.completed', 'sdk', 'tasks_list'],
+    ['tool.started', 'sdk', 'request_output'],
+    ['tool.completed', 'sdk', 'request_output'],
+  ]);
+  const excluded = await reply(['tasks_list']);
+  assert.deepEqual(excluded.eager, []);
+  assert.equal(excluded.approvals, 1);
+  assert.equal(excluded.reply, null);
+});
+
 test('Antigravity accepts edits but still asks about commands, and Full works without native Auto', async (t) => {
   const harness = createScriptedHarness({ env: { MOCK_ACP_NO_AUTO: '1' } });
   t.after(() => harness.dispose());

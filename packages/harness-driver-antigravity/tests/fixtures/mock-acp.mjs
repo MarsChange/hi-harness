@@ -46,6 +46,27 @@ function send(message) {
 
 const pendingPermissions = new Map();
 
+async function requestOnce(sessionId, toolCall) {
+  const id = 'perm-' + permissionId++;
+  const answer = await new Promise((resolve) => {
+    pendingPermissions.set(id, resolve);
+    send({
+      jsonrpc: '2.0',
+      id,
+      method: 'session/request_permission',
+      params: {
+        sessionId,
+        toolCall,
+        options: [
+          { optionId: 'allow', name: 'Allow', kind: 'allow_once' },
+          { optionId: 'deny', name: 'Deny', kind: 'reject_once' },
+        ],
+      },
+    });
+  });
+  return answer?.outcome?.optionId === 'allow';
+}
+
 rl.on('line', async (line) => {
   if (!line.trim()) return;
   const msg = JSON.parse(line);
@@ -616,37 +637,63 @@ rl.on('line', async (line) => {
           return;
         }
 
-        if (text === 'CALL_MCP' && session?.mcpServers?.length) {
+        if (['CALL_MCP', 'CALL_REPLY'].includes(text) && session?.mcpServers?.length) {
           const mcp = session.mcpServers[0];
           const headers = { 'content-type': 'application/json' };
           for (const h of mcp.headers ?? []) headers[h.name] = h.value;
-
-          const callRes = await fetch(mcp.url, {
-            method: 'POST',
-            headers,
-            body: JSON.stringify({
+          const rpc = (id, method, params) =>
+            fetch(mcp.url, {
+              method: 'POST',
+              headers,
+              body: JSON.stringify({ jsonrpc: '2.0', id, method, params }),
+            }).then((r) => r.json());
+          const callTool = async (name, args, callId) => {
+            const result = await rpc(callId, 'tools/call', {
+              name,
+              arguments: args,
+              _meta: { progressToken: callId },
+            });
+            return result.result?.content?.[0]?.text ?? 'missing';
+          };
+          const update = (call) =>
+            send({
               jsonrpc: '2.0',
-              id: 1,
-              method: 'tools/call',
-              params: {
-                name: 'echo_tool',
-                arguments: { text: 'hello-mcp' },
-                _meta: { progressToken: 'call-mcp-1' },
-              },
-            }),
-          }).then((r) => r.json());
-
-          const toolText = callRes.result?.content?.[0]?.text ?? 'missing';
-          send({
-            jsonrpc: '2.0',
-            method: 'session/update',
-            params: {
-              sessionId: sid,
-              update: {
-                sessionUpdate: 'agent_message_chunk',
-                content: { type: 'text', text: 'MCP=' + toolText },
-              },
-            },
+              method: 'session/update',
+              params: { sessionId: sid, update: call },
+            });
+          let response;
+          if (text === 'CALL_REPLY') {
+            const list = await rpc(1, 'tools/list', {});
+            const eager = list.result.tools
+              .filter((t) => t._meta?.['antigravity/alwaysLoad'] === true)
+              .map((t) => t.name);
+            const invoke = async (name, args, direct) => {
+              const call = {
+                sessionUpdate: 'tool_call',
+                toolCallId: 'call-' + name,
+                name: direct ? `mcp_${mcp.name}_${name}` : 'call_mcp_tool',
+                args: direct ? args : { ServerName: mcp.name, ToolName: name, Arguments: args },
+                status: 'in_progress',
+              };
+              update(call);
+              const allowed = await requestOnce(sid, call);
+              const toolText = allowed ? await callTool(name, args, call.toolCallId) : null;
+              update({
+                ...call,
+                sessionUpdate: 'tool_call_update',
+                status: allowed ? 'completed' : 'failed',
+              });
+              return toolText;
+            };
+            const tasks = await invoke('tasks_list', {}, false);
+            const reply = await invoke('request_output', { text: JSON.parse(tasks)?.title }, true);
+            response = JSON.stringify({ eager, reply });
+          } else {
+            response = 'MCP=' + (await callTool('echo_tool', { text: 'hello-mcp' }, 'call-mcp-1'));
+          }
+          update({
+            sessionUpdate: 'agent_message_chunk',
+            content: { type: 'text', text: response },
           });
           send({
             jsonrpc: '2.0',
@@ -734,31 +781,14 @@ rl.on('line', async (line) => {
         }
 
         if (text === 'NEED_PERMISSION') {
-          const reqId = 'perm-' + permissionId++;
-          const outcome = await new Promise((resolve) => {
-            pendingPermissions.set(reqId, resolve);
-            send({
-              jsonrpc: '2.0',
-              id: reqId,
-              method: 'session/request_permission',
-              params: {
-                sessionId: sid,
-                toolCall: {
-                  sessionUpdate: 'tool_call',
-                  toolCallId: 'native-call-1',
-                  name: 'run_command',
-                  kind: 'execute',
-                  title: 'Run echo',
-                  rawInput: { command: 'echo ok' },
-                },
-                options: [
-                  { optionId: 'allow', name: 'Allow', kind: 'allow_once' },
-                  { optionId: 'deny', name: 'Deny', kind: 'reject_once' },
-                ],
-              },
-            });
+          const allowed = await requestOnce(sid, {
+            sessionUpdate: 'tool_call',
+            toolCallId: 'native-call-1',
+            name: 'run_command',
+            kind: 'execute',
+            title: 'Run echo',
+            rawInput: { command: 'echo ok' },
           });
-          const allowed = outcome?.outcome?.optionId === 'allow';
           send({
             jsonrpc: '2.0',
             method: 'session/update',
