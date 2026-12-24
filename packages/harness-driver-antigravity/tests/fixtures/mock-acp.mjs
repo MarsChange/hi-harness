@@ -1,4 +1,7 @@
-import { appendFileSync, readFileSync, writeFileSync, mkdirSync } from 'node:fs';
+import { execSync } from 'node:child_process';
+import { connect } from 'node:net';
+import { setTimeout as sleep } from 'node:timers/promises';
+import { readdirSync, appendFileSync, readFileSync, writeFileSync, mkdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { homedir } from 'node:os';
 import { createInterface } from 'node:readline';
@@ -228,6 +231,14 @@ rl.on('line', async (line) => {
         }
         const text = blocks.find((b) => b?.type === 'text')?.text ?? '';
         const session = sessions.get(sid);
+        if (arg('--activity-log'))
+          writeFileSync(
+            arg('--activity-log'),
+            JSON.stringify({
+              cwd: session.cwd,
+              observer: Boolean(process.env.HH_AGY_ACTIVITY_PIPE),
+            }),
+          );
 
         // Handle mid-turn steering when a prompt is already active on this session.
         if (activePromptId !== null && activePromptSessionId === sid) {
@@ -596,6 +607,45 @@ rl.on('line', async (line) => {
           return;
         }
 
+        if (text === 'CHILD_ACTIVITY' || text === 'INVALID_ACTIVITY') {
+          const root = join(session.cwd, '.agents', 'plugins');
+          const name = readdirSync(root).find((entry) => entry.startsWith('hh-agy-activity-'));
+          const hooks = JSON.parse(readFileSync(join(root, name, 'hooks.json'), 'utf8'))[name];
+          // Like agy, leave the parent ACP stream silent until the child finishes.
+          for (const event of ['PreInvocation', 'Stop']) {
+            await sleep(600);
+            if (text === 'INVALID_ACTIVITY') {
+              const valid = { root: sid, child: 'child', event };
+              for (const frame of [
+                '{',
+                JSON.stringify({ ...valid, root: 'other' }),
+                JSON.stringify({ ...valid, child: sid }),
+                JSON.stringify({ ...valid, event: 'SessionStart' }),
+                JSON.stringify({ ...valid, child: 'x'.repeat(512) }),
+              ])
+                connect(process.env.HH_AGY_ACTIVITY_PIPE)
+                  .on('error', () => {})
+                  .end(frame);
+              continue;
+            }
+            const output = execSync(hooks[event][0].command, {
+              cwd: join(root, name),
+              input: JSON.stringify({
+                rootConversationId: sid,
+                conversationId: 'child',
+                hookEventName: event,
+              }),
+              timeout: 2000,
+            });
+            if (output.length) throw new Error('Unexpected hook response');
+          }
+          await sleep(600);
+          send({ jsonrpc: '2.0', id: msg.id, result: { stopReason: 'end_turn' } });
+          activePromptId = null;
+          activePromptSessionId = null;
+          return;
+        }
+
         if (text === 'STUCK_CANCEL') {
           return;
         }
@@ -840,7 +890,9 @@ rl.on('line', async (line) => {
               sessionUpdate: 'agent_message_chunk',
               content: {
                 type: 'text',
-                text: `model=${currentModel} mode=${currentMode} pps=${hasProcessPerSession ? 1 : 0} sys=${session?.systemPrompt ?? ''} msg=${text}`,
+                text: arg('--activity-log')
+                  ? 'OK'
+                  : `model=${currentModel} mode=${currentMode} pps=${hasProcessPerSession ? 1 : 0} sys=${session?.systemPrompt ?? ''} msg=${text}`,
               },
             },
           },

@@ -1,6 +1,15 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import {
+  existsSync,
+  symlinkSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  readdirSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs';
 import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
@@ -297,6 +306,123 @@ test('Antigravity driver routes ACP permission requests and supports cancellatio
   const afterResume = await harness2.run(resumed.id, 'AFTER_RESUME');
   assert.equal(afterResume.status, 'completed');
   assert.match(afterResume.text, /msg=AFTER_RESUME/);
+});
+
+function activityWorkspace(t) {
+  const cwd = mkdtempSync(join(tmpdir(), 'hh-agy-hooks-'));
+  t.after(() => rmSync(cwd, { recursive: true, force: true }));
+  const agents = join(cwd, '.agents');
+  const plugins = join(agents, 'plugins');
+  const options = { cwd, managedWorkspace: true };
+  return { cwd, agents, plugins, options };
+}
+
+test('child hooks keep only the owning turn alive across a silent ACP stream and resume', async (t) => {
+  const { cwd, agents, plugins, options } = activityWorkspace(t);
+  mkdirSync(join(plugins, 'user-plugin'), { recursive: true });
+  const hooks = join(agents, 'hooks.json');
+  writeFileSync(hooks, '{ "mine": {} }');
+  const a = createScriptedHarness({ cwd, timeoutMs: 1100 });
+  const b = createScriptedHarness({ cwd, timeoutMs: 1100 });
+  t.after(() => Promise.all([a.dispose(), b.dispose()]));
+  const goal = { ...options, purpose: 'goal' };
+  const [first, second] = await Promise.all([
+    a.createConversation(goal),
+    b.createConversation(options),
+  ]);
+  // Both mock peers issue the same native ID. Their local channels must still be independent.
+  assert.equal(first.nativeId, second.nativeId);
+  assert.equal(readdirSync(plugins).length, 2);
+  const active = a.run(first.id, 'CHILD_ACTIVITY');
+  const invalid = await b.run(second.id, 'INVALID_ACTIVITY');
+  assert.equal(invalid.failureReason, 'runtime_timeout');
+  await b.dispose();
+  assert.equal(readdirSync(plugins).length, 2);
+  assert.equal((await active).status, 'completed');
+  const receipt = { ...first };
+  await a.closeSession(first.id);
+  assert.deepEqual(readdirSync(plugins), ['user-plugin']);
+  const resumed = await a.resumeSession(receipt, goal);
+  assert.equal((await a.run(resumed.id, 'CHILD_ACTIVITY')).status, 'completed');
+  writeFileSync(hooks, '{ "edited": {} }');
+  await a.closeSession(resumed.id);
+  assert.deepEqual(readdirSync(plugins), ['user-plugin']);
+  assert.equal(readFileSync(hooks, 'utf8'), '{ "edited": {} }');
+});
+
+test('only explicit managed workspaces get hooks and cancellation removes temporary files', async (t) => {
+  const { cwd, agents, plugins, options } = activityWorkspace(t);
+  const harness = createScriptedHarness({ cwd, timeoutMs: 500 });
+  t.after(() => harness.dispose());
+  await harness.describe();
+  await harness.listModels();
+  for (const config of [{ cwd }, { managedWorkspace: true }, { ...options, purpose: 'sidechat' }]) {
+    const session = await harness.createConversation(config);
+    assert.equal(existsSync(agents), false);
+    await harness.closeSession(session.id);
+  }
+  const session = await harness.createConversation(options);
+  assert.equal(readdirSync(plugins).length, 1);
+  const run = harness.startRun(session.id, 'STUCK_CANCEL');
+  await run.accepted;
+  await harness.interrupt(run.id);
+  assert.equal((await run.result).status, 'cancelled');
+  await harness.dispose();
+  assert.equal(existsSync(agents), false);
+});
+
+test('hook installation skips linked directories and preserves foreign files on cleanup', async (t) => {
+  const { cwd, agents, plugins, options } = activityWorkspace(t);
+  const harness = createScriptedHarness({ cwd });
+  t.after(() => harness.dispose());
+  const linked = join(cwd, 'outside');
+  mkdirSync(linked);
+  symlinkSync(linked, agents, 'junction');
+  const plain = await harness.createConversation(options);
+  assert.deepEqual(readdirSync(linked), []);
+  assert.equal((await harness.run(plain.id, 'HELLO')).status, 'completed');
+  await harness.closeSession(plain.id);
+  rmSync(agents);
+  const session = await harness.createConversation(options);
+  const folder = join(plugins, readdirSync(plugins)[0]);
+  writeFileSync(join(folder, 'notes'), 'keep');
+  await harness.closeSession(session.id);
+  assert.deepEqual(readdirSync(folder), ['notes']);
+});
+
+test('reopening a workspace reclaims only owned hooks left by a dead process', async (t) => {
+  const { cwd, plugins, options } = activityWorkspace(t);
+  const harness = createScriptedHarness({ cwd });
+  t.after(() => harness.dispose());
+  const first = await harness.createConversation(options);
+  const [name] = readdirSync(plugins);
+  const exited = execFileSync(process.execPath, ['-p', 'process.pid'], { encoding: 'utf8' }).trim();
+  const stale = name.replace(`-${process.pid}-`, `-${exited}-`);
+  const folder = join(plugins, stale);
+  mkdirSync(folder);
+  for (const file of ['plugin.json', 'hooks.json'])
+    writeFileSync(
+      join(folder, file),
+      readFileSync(join(plugins, name, file), 'utf8').replaceAll(name, stale),
+    );
+  await harness.closeSession(first.id);
+  const foreign = join(plugins, `hh-agy-activity-${exited}-0000000000000000`);
+  mkdirSync(foreign);
+  writeFileSync(join(foreign, 'hooks.json'), 'user data');
+  const next = await harness.createConversation(options);
+  assert.equal(existsSync(folder), false);
+  assert.equal(readFileSync(join(foreign, 'hooks.json'), 'utf8'), 'user data');
+  await harness.closeSession(next.id);
+});
+
+test('failure during session startup releases the observer', async (t) => {
+  const { cwd, agents, options } = activityWorkspace(t);
+  const harness = createScriptedHarness({ cwd, env: { MOCK_REJECT_MODEL: 'unavailable' } });
+  t.after(() => harness.dispose());
+  await assert.rejects(() =>
+    harness.createConversation({ ...options, model: { id: 'unavailable' } }),
+  );
+  assert.equal(existsSync(agents), false);
 });
 
 test('Antigravity driver quarantines session when cancellation times out', async (t) => {

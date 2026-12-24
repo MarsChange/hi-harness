@@ -1043,6 +1043,8 @@ export async function assembleRuntime(
           | RuntimeSessionConfiguration
           | undefined;
         const runtime = { ...settings, ...pack.runtime };
+        // Only the allocation below authorizes temporary native workspace hooks.
+        delete runtime.managedWorkspace;
         const nativeSidechat = input.conversation.purpose === 'history';
         const excludedTools = [
           ...(profileId ? (conversationIntegration?.excludedTools(profile?.kind) ?? []) : []),
@@ -1106,6 +1108,7 @@ export async function assembleRuntime(
             : join(workspace, 'main');
           runtime.cwd = cwd;
           const kind = profile?.kind;
+          if (kind === 'antigravity') runtime.managedWorkspace = true;
           const native = kind ? legacyNativeSkillDirectory[kind] : undefined;
           await observePreparation('runtime.prepare_workspace', () => prepareAgentWorkspace(cwd));
           // Goals created before workspaces existed get theirs on the next turn; cheap and idempotent.

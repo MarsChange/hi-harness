@@ -380,6 +380,7 @@ export function runtimeSessionConfigurationKey(
   return JSON.stringify([
     ...(includeSystemPrompt ? [value?.systemPrompt ?? ''] : []),
     value?.cwd ?? null,
+    ...(value?.managedWorkspace ? [{ managedWorkspace: true }] : []),
     value?.toolNames === undefined ? null : [...value.toolNames].sort(),
     ...(includeModel && value?.model ? [value.model.provider ?? null, value.model.id] : []),
     ...(includeModel && value?.model?.reasoningEffort

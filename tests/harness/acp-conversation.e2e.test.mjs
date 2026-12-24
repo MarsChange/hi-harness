@@ -70,6 +70,57 @@ async function startClient(t, root, profiles, harnessInstallations, sessions) {
   };
 }
 
+for (const scope of ['main', 'goal', 'custom']) {
+  test(`Runtime scopes Antigravity subagent hooks to managed directories (${scope})`, async (t) => {
+    const root = await mkdtemp(join(tmpdir(), 'hh-agy-conversation-'));
+    const kind = 'antigravity';
+    const mock = fileURLToPath(
+      new URL(
+        '../../packages/harness-driver-antigravity/tests/fixtures/mock-acp.mjs',
+        import.meta.url,
+      ),
+    );
+    const log = join(root, 'activity.json');
+    const client = await startClient(
+      t,
+      root,
+      [
+        {
+          profileId: kind,
+          kind,
+          cwd: root,
+          command: process.execPath,
+          commandArgs: [mock, 'acp', '--activity-log', log],
+        },
+      ],
+      undefined,
+      {
+        main: { toolNames: [], ...(scope === 'custom' && { cwd: root }) },
+        goal: { toolNames: [] },
+      },
+    );
+    const goal =
+      scope === 'goal'
+        ? await client.followGoal({ title: 'Hook fixture', description: 'Read a file', rules: [] })
+        : undefined;
+    const chat = goal ? await client.goalConversation(goal.goalId, kind) : await client.main(kind);
+    await client.send(chat.conversationId, 'Read a file', 'test-activity');
+    await t.waitFor(
+      async () => assert.equal((await client.get(chat.conversationId)).status, 'succeeded'),
+      { timeout: 12000 },
+    );
+    const expected = goal
+      ? client.goalDirectory(goal.goalId)
+      : scope === 'main'
+        ? join(await client.workspace(), 'main')
+        : root;
+    assert.deepEqual(JSON.parse(await readFile(log, 'utf8')), {
+      cwd: expected,
+      observer: scope !== 'custom',
+    });
+  });
+}
+
 for (const [kind, name] of [['dsh', 'deepseek-harness-acp']]) {
   test(`the chat client runs ${kind} on its connected Runtime Service`, async (t) => {
     const root = await mkdtemp(join(tmpdir(), 'hh-acp-chat-'));

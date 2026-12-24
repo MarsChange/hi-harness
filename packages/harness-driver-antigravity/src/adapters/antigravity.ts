@@ -12,6 +12,7 @@ import {
 } from '@hi-harness/harness-adapter/driver-acp';
 import type { Snapshot, TokenUsage } from '@hi-harness/harness-adapter/driver';
 import type { AntigravityOptions } from '@hi-harness/harness-driver-antigravity/contract';
+import { observeSubagents } from './antigravity-hooks.js';
 import { AntigravityKeySettings } from './antigravity-settings.js';
 export type { AntigravityOptions } from '@hi-harness/harness-driver-antigravity/contract';
 
@@ -52,17 +53,39 @@ export class AntigravityDriver extends AcpSessionDriver {
     return args;
   }
 
+  private childActivity(client?: AcpClient) {
+    // Bind at connect time. A late frame cannot refresh a subsequent turn.
+    const session = [...this.sessions.values()].find((s) => s.client === client);
+    const run = session?.run;
+    return (root: string) => {
+      if (!session || !run || session.run !== run || this.sessions.get(root) !== session) return;
+      if (client?.alive && !session.quarantined && !run.finished && !run.cancelled) run.activity();
+    };
+  }
+
   protected override async launchClient(options: AcpStartOptions) {
-    if (!this.useGeminiApiKey && !this.requireAuthenticatedCatalog)
-      return super.launchClient(options);
-    // ACP authenticate persists the chosen method even when a later key check fails.
-    const settings = await this.keySettings.prepare(options, this.requireAuthenticatedCatalog);
+    const settings =
+      this.useGeminiApiKey || this.requireAuthenticatedCatalog
+        ? await this.keySettings.prepare(options, this.requireAuthenticatedCatalog)
+        : undefined;
+    let client: AcpClient | undefined;
+    const observer =
+      options.managedWorkspace && !this.requireAuthenticatedCatalog
+        ? await observeSubagents(options.cwd, () => this.childActivity(client))
+        : undefined;
     try {
-      const started = await super.launchClient({ ...options, args: settings.args });
-      started.client.disposeOnClose(settings.close);
+      const started = await super.launchClient({
+        ...options,
+        ...(settings && { args: settings.args }),
+        ...(observer && { env: { ...options.env, ...observer.env } }),
+      });
+      client = started.client;
+      if (settings) client.disposeOnClose(settings.close);
+      if (observer) client.disposeOnClose(observer.close);
       return started;
     } catch (error) {
-      await settings.close();
+      await observer?.close();
+      await settings?.close();
       throw error;
     }
   }

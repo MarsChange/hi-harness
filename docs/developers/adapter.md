@@ -53,6 +53,12 @@ In a main or side chat using DeepSeek Harness, open **+ → More chats** under D
 
 DSH can receive a file as an ACP resource link. For a PNG added or dropped into the composer, HH sends inline image data when the route advertises image input. Otherwise DSH can use its native image reader on the validated attachment in the workspace.
 
+## Antigravity subagent activity
+
+For Main and Goal sessions in a workspace provisioned by the Runtime, the host passes an explicit `cwd` and `managedWorkspace: true`. Antigravity creates a temporary plugin under `.agents/plugins` and removes it when the last client closes. It leaves existing project and global hooks in place. Side chats and user-selected directories do not enable the observer.
+
+When supported by the CLI, child `PreInvocation` and `Stop` events reset the active parent turn’s idle timer. ACP still determines the result. A child that emits no activity for the full idle interval (180 seconds by default) can still time out. Cancellation keeps its own deadline.
+
 ## Interpret the result
 
 When the Codex app server exits, pending approvals and questions expire. Host tools still waiting for permission cannot start. If reconnection is enabled, another session can reconnect immediately while the adapter reads the remaining output from the old process.
