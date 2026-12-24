@@ -6,6 +6,7 @@ import {
   mkdtemp,
   readFile,
   readdir,
+  realpath,
   rmdir,
   unlink,
   writeFile,
@@ -99,7 +100,10 @@ async function removePlugin(plugins: string, name: string, created = false) {
   }
 }
 
-async function install(cwd: string) {
+async function install(
+  cwd: string,
+  retryMissingParent = true,
+): Promise<{ node: string; close(): Promise<void> }> {
   const agents = join(cwd, '.agents');
   const plugins = join(agents, 'plugins');
   const name = `hh-agy-activity-${process.pid}-${randomBytes(8).toString('hex')}`;
@@ -137,15 +141,35 @@ async function install(cwd: string) {
     return { node, close };
   } catch (error) {
     await close();
+    // A different Runtime can remove an empty parent between ensureDirectory and
+    // mkdir. Retry setup once, including the directory and symlink checks.
+    if (!createdPlugin && retryMissingParent && (error as NodeJS.ErrnoException).code === 'ENOENT')
+      return install(cwd, false);
     throw error;
   }
 }
 
-const workspaces = new Map<string, { users: number; ready: ReturnType<typeof install> }>();
+interface WorkspacePlugin {
+  users: number;
+  ready: ReturnType<typeof install>;
+  closing?: Promise<void>;
+}
+
+const workspaces = new Map<string, WorkspacePlugin>();
 
 async function acquire(cwd: string) {
-  const shared = workspaces.get(cwd) ?? { users: 0, ready: install(cwd) };
-  workspaces.set(cwd, shared);
+  const key = await realpath(cwd);
+  let shared = workspaces.get(key);
+  // The previous owner may still remove .agents/plugins. Recheck after waiting
+  // so concurrent openers share whichever installation started first.
+  while (shared?.closing) {
+    await shared.closing;
+    shared = workspaces.get(key);
+  }
+  if (!shared) {
+    shared = { users: 0, ready: install(cwd) };
+    workspaces.set(key, shared);
+  }
   shared.users++;
   try {
     const plugin = await shared.ready;
@@ -153,12 +177,16 @@ async function acquire(cwd: string) {
       node: plugin.node,
       async release() {
         if (--shared.users) return;
-        workspaces.delete(cwd);
-        await plugin.close();
+        shared.closing = plugin.close();
+        try {
+          await shared.closing;
+        } finally {
+          workspaces.delete(key);
+        }
       },
     };
   } catch (error) {
-    if (!--shared.users) workspaces.delete(cwd);
+    if (!--shared.users) workspaces.delete(key);
     throw error;
   }
 }

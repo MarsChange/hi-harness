@@ -7,10 +7,13 @@ import {
   mkdtempSync,
   readFileSync,
   readdirSync,
+  realpathSync,
   rmSync,
   writeFileSync,
 } from 'node:fs';
+import fs from 'node:fs/promises';
 import { createServer } from 'node:http';
+import { syncBuiltinESMExports } from 'node:module';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import test from 'node:test';
@@ -309,7 +312,7 @@ test('Antigravity driver routes ACP permission requests and supports cancellatio
 });
 
 function activityWorkspace(t) {
-  const cwd = mkdtempSync(join(tmpdir(), 'hh-agy-hooks-'));
+  const cwd = realpathSync(mkdtempSync(join(tmpdir(), 'hh-agy-hooks-')));
   t.after(() => rmSync(cwd, { recursive: true, force: true }));
   const agents = join(cwd, '.agents');
   const plugins = join(agents, 'plugins');
@@ -348,6 +351,85 @@ test('child hooks keep only the owning turn alive across a silent ACP stream and
   await a.closeSession(resumed.id);
   assert.deepEqual(readdirSync(plugins), ['user-plugin']);
   assert.equal(readFileSync(hooks, 'utf8'), '{ "edited": {} }');
+});
+
+test(
+  'last hook release blocks only the same workspace during concurrent reopen',
+  { timeout: 15000 },
+  async (t) => {
+    const { cwd, agents, plugins, options } = activityWorkspace(t);
+    const other = activityWorkspace(t);
+    const [first, a, b, independent] = [cwd, cwd, cwd, other.cwd].map((directory) =>
+      createScriptedHarness({ cwd: directory, timeoutMs: 1100 }),
+    );
+    t.after(() => Promise.all([first, a, b, independent].map((h) => h.dispose())));
+    const session = await first.createConversation(options);
+
+    // Pause the last close after it removed its own plugin but before it removes the shared directory.
+    const removing = Promise.withResolvers();
+    const proceed = Promise.withResolvers();
+    const rmdir = fs.rmdir;
+    const gate = t.mock.method(fs, 'rmdir', async (path, ...args) => {
+      if (path === plugins) {
+        removing.resolve();
+        await proceed.promise;
+      }
+      return rmdir(path, ...args);
+    });
+    syncBuiltinESMExports();
+    const closing = first.closeSession(session.id);
+    await removing.promise;
+    const reopening = Promise.all([
+      a.createConversation(options),
+      b.createConversation({ ...options, cwd: cwd + '/.' }),
+    ]);
+    try {
+      const separate = await independent.createConversation(other.options);
+      assert.equal(readdirSync(other.plugins).length, 1);
+      await independent.closeSession(separate.id);
+      assert.deepEqual(readdirSync(plugins), []);
+    } finally {
+      proceed.resolve();
+      gate.mock.restore();
+      syncBuiltinESMExports();
+      await closing;
+    }
+
+    const [left, right] = await reopening;
+    assert.equal(readdirSync(plugins).length, 1);
+    await a.closeSession(left.id);
+    assert.equal((await b.run(right.id, 'CHILD_ACTIVITY')).status, 'completed');
+    await b.closeSession(right.id);
+    assert.equal(existsSync(agents), false);
+  },
+);
+
+test('hook setup recovers when another Runtime removes the empty parent directories', async (t) => {
+  const { cwd, agents, plugins, options } = activityWorkspace(t);
+  const harness = createScriptedHarness({ cwd });
+  t.after(() => harness.dispose());
+  const mkdir = fs.mkdir;
+  let removed = false;
+  const gate = t.mock.method(fs, 'mkdir', async (path, ...args) => {
+    // Another process can finish cleanup between the directory check and plugin creation.
+    if (!removed && dirname(path) === plugins) {
+      await fs.rmdir(plugins);
+      await fs.rmdir(agents);
+      removed = true;
+    }
+    return mkdir(path, ...args);
+  });
+  syncBuiltinESMExports();
+  try {
+    const session = await harness.createConversation(options);
+    assert.equal(removed, true);
+    assert.equal(readdirSync(plugins).length, 1);
+    await harness.closeSession(session.id);
+    assert.equal(existsSync(agents), false);
+  } finally {
+    gate.mock.restore();
+    syncBuiltinESMExports();
+  }
 });
 
 test('only explicit managed workspaces get hooks and cancellation removes temporary files', async (t) => {
