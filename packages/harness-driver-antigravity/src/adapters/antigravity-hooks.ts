@@ -222,12 +222,19 @@ function receive(socket: Socket, activity: (root: string) => void) {
 export async function observeSubagents(cwd: string, onConnect: () => (root: string) => void) {
   let directory: string | undefined;
   const sockets = new Set<Socket>();
+  // Only recent activity matters to the idle timer. Bound pending frames, but
+  // make room for a fresh signal when older helpers have stalled mid-write.
+  const maxPending = 16;
   const server = createServer((socket) => {
+    if (sockets.size >= maxPending) {
+      const oldest = sockets.values().next().value!;
+      sockets.delete(oldest);
+      oldest.destroy();
+    }
     sockets.add(socket);
     socket.once('close', () => sockets.delete(socket));
     receive(socket, onConnect());
   });
-  server.maxConnections = 16;
   let plugin: Awaited<ReturnType<typeof acquire>> | undefined;
   async function close() {
     for (const socket of sockets) socket.destroy();

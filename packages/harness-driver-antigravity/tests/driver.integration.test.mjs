@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
+import { once } from 'node:events';
 import {
   existsSync,
   symlinkSync,
@@ -14,6 +15,7 @@ import {
 import fs from 'node:fs/promises';
 import { createServer } from 'node:http';
 import { syncBuiltinESMExports } from 'node:module';
+import { connect } from 'node:net';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import test from 'node:test';
@@ -23,6 +25,7 @@ import {
   createHarness,
   RunNotActiveError,
 } from '@hi-harness/harness-adapter';
+import { observeSubagents } from '../dist/adapters/antigravity-hooks.js';
 
 const fixture = join(dirname(fileURLToPath(import.meta.url)), 'fixtures/mock-acp.mjs');
 
@@ -429,6 +432,32 @@ test('hook setup recovers when another Runtime removes the empty parent director
   } finally {
     gate.mock.restore();
     syncBuiltinESMExports();
+  }
+});
+
+test('unfinished hook connections cannot starve fresh subagent activity', async (t) => {
+  const { cwd } = activityWorkspace(t);
+  const roots = [];
+  const observer = await observeSubagents(cwd, () => (root) => roots.push(root));
+  assert.ok(observer);
+  const pipe = observer.env.HH_AGY_ACTIVITY_PIPE;
+  const stalled = Array.from({ length: 16 }, () => connect(pipe));
+  try {
+    await Promise.all(stalled.map((socket) => once(socket, 'connect')));
+    for (const socket of stalled) socket.write('{"root":');
+    for (const [child, event] of [
+      ['a', 'Stop'],
+      ['b', 'PreInvocation'],
+    ]) {
+      const socket = connect(pipe);
+      const closed = once(socket, 'close');
+      socket.end(JSON.stringify({ root: 'parent', child, event }));
+      await closed;
+    }
+    assert.deepEqual(roots, ['parent', 'parent']);
+  } finally {
+    for (const socket of stalled) socket.destroy();
+    await observer.close();
   }
 });
 
