@@ -106,7 +106,8 @@ function needsProfileProbe(kind: RuntimeKind) {
     kind === 'claude-code' ||
     kind === 'gemini' ||
     kind === 'antigravity' ||
-    kind === 'workbuddy'
+    kind === 'workbuddy' ||
+    kind === 'qwen-code'
   );
 }
 

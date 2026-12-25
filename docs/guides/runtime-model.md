@@ -91,7 +91,7 @@ Open **Model usage → Background quota** in Settings to see the current cycle's
 
 ## Development builds
 
-The following changes are available in builds from `main` after v1.2.0. These builds also support [Gemini CLI](../reference/runtimes.md#antigravity-and-gemini-cli-credentials).
+The following changes are available in builds from `main` after v1.2.0. These builds also support [Gemini CLI](../reference/runtimes.md#antigravity-and-gemini-cli-credentials), and Qwen Code (`qwen`).
 
 In **Settings → Runtime**, the current runtime is listed first, followed by runtimes ready to use and runtimes that need setup or are unavailable. Open a runtime row for its connection status and settings.
 
@@ -134,6 +134,12 @@ If the Runtime cannot read a saved Antigravity or Gemini CLI key, it keeps the f
 With an API key, hi harness adds chat models from the Gemini API only when the installed CLI accepts their IDs in a temporary session. If a page fails to load, the picker keeps the CLI models and any models it has already loaded. It retries the catalog on the next refresh.
 
 Saving or clearing an API key keeps your existing Antigravity side chats and host settings. Development builds install CLI version 1.5.31. The new **Accept edits** mode lets Antigravity edit files in the workspace automatically. Other actions, including commands, keep their approval rules.
+
+### Qwen Code in development builds
+
+Qwen Code uses `qwen --acp`. If no working CLI is available, select **Install** to install a private copy without changing the system `PATH`. Qwen Code reuses the provider configuration and sign-in saved in `~/.qwen/settings.json` or environment variables. To sign in or change providers, run `qwen` on the Runtime host and complete `/auth`, then select **Check again**.
+
+The driver keeps the CLI's native model list and reasoning options. Permission rules follow the selected in-session mode: **Request approval** uses the CLI default or plan rules, **Auto** maps to auto-edit when available, and **Full access** maps to the CLI's YOLO mode after confirmation.
 
 ### Claude Code in development builds
 

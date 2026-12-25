@@ -20,6 +20,7 @@ import { WorkBuddySetup } from './workbuddy-setup.js';
 import { DshSetupCard } from './dsh-setup-card.js';
 import { GeminiSetupCard } from './gemini-setup-card.js';
 import { CliCode } from '../../ui/cli-code.js';
+import { HarnessSignInHint } from './harness-sign-in-hint.js';
 import { ModelSettingsPanel } from '../models/model-settings.js';
 import { t } from '../../i18n/locale.js';
 import type { MessageKey } from '../../i18n/locale-messages.js';
@@ -77,6 +78,7 @@ const descriptions = {
   opencode: 'settings.harnessSettings.startsADedicatedServiceWith',
   antigravity: 'settings.harnessSettings.usesYourConfiguredAntigravity',
   gemini: 'settings.harnessSettings.usesYourConfiguredGemini',
+  'qwen-code': 'settings.harnessSettings.usesYourConfiguredQwenCode',
   workbuddy: 'settings.harnessSettings.workBuddyDescription',
 } as const;
 export type CodexCliStatus = {
@@ -715,6 +717,7 @@ export function HarnessSettingsPanel({
       if (!(kind in status)) delete next[kind];
       if (kind === 'claude-code' && !status.claudeCodeLoginCommand)
         delete next.claudeCodeLoginCommand;
+      if (kind === 'qwen-code' && !status.qwenCodeSignInCommand) delete next.qwenCodeSignInCommand;
       if (kind === 'opencode') {
         if (!status.openCodeVersion) delete next.openCodeVersion;
         if (!status.openCodeAcpVersion) delete next.openCodeAcpVersion;
@@ -760,7 +763,8 @@ export function HarnessSettingsPanel({
         kind === 'antigravity' ||
         kind === 'claude-code' ||
         kind === 'gemini' ||
-        kind === 'workbuddy'
+        kind === 'workbuddy' ||
+        kind === 'qwen-code'
           ? client.harnessInstallation(kind).catch(() => undefined)
           : undefined,
       ]);
@@ -785,6 +789,7 @@ export function HarnessSettingsPanel({
             kind === 'workbuddy' ||
             kind === 'antigravity' ||
             kind === 'gemini' ||
+            kind === 'qwen-code' ||
             kind === 'claude-code') &&
             !items.some((item) => item.availability === 'ready'))
           ? 'settings.harnessSettings.cliInstalled'
@@ -847,7 +852,8 @@ export function HarnessSettingsPanel({
           const isPi = kind === 'pi';
           const isClaudeCode = kind === 'claude-code';
           const isWorkBuddy = kind === 'workbuddy';
-          const showCliStatus = isDsh || isClaudeCode || isWorkBuddy;
+          const isQwenCode = kind === 'qwen-code';
+          const showCliStatus = isDsh || isClaudeCode || isQwenCode || isWorkBuddy;
           if (
             showCliStatus &&
             result &&
@@ -1595,6 +1601,16 @@ export function HarnessSettingsPanel({
                             </CliCode>
                           </>
                         )}
+                      {isQwenCode && (
+                        <HarnessSignInHint
+                          visible={Boolean(
+                            installed && localHarnesses?.canManage && !localError && !progress,
+                          )}
+                          message="settings.harnessSettings.qwenCodeSignIn"
+                          command={localHarnesses?.qwenCodeSignInCommand}
+                          fallback="qwen"
+                        />
+                      )}
                       {(isGemini || isAntigravity) &&
                         (ready || localHarnesses?.[kind]) &&
                         !progress && (

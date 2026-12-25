@@ -1,6 +1,6 @@
 # 运行时支持
 
-hi harness 1.2.0 支持七种 Harness。完成配置后，任选一种就能开始主聊。
+hi harness 1.2.0 支持七种 Harness。开发版（`main` 分支）还新增 Gemini CLI 和 Qwen Code（`qwen`）。完成配置后，任选一种就能开始主聊。
 
 ![Codex、Claude Code、OpenCode、OpenClaw、Pi、Antigravity 和 DeepSeek Harness。](../../assets/readme/hero-zh.webp)
 
@@ -23,6 +23,7 @@ hi harness 1.2.0 支持七种 Harness。完成配置后，任选一种就能开�
 | Pi               | 服务主机上的兼容 Pi CLI，以及可访问的模型。           | `packages/harness-driver-pi`          |
 | Antigravity      | 已安装的 Antigravity CLI（`agy`）和有效的 CLI 登录。  | `packages/harness-driver-antigravity` |
 | DeepSeek Harness | 已安装的 `dsh` CLI，以及已配置的模型提供方和凭据。    | `packages/harness-driver-dsh`         |
+| Qwen Code        | 已配置服务商或已登录的 `qwen` CLI。                   | `packages/harness-driver-qwen-code`   |
 
 见 [v1.2.0 发行版驱动清单](https://github.com/hi-harness/hi-harness/blob/v1.2.0/distributions/public/harness.build.json)。自行构建时，请核对所用版本的 `distributions/public/harness.build.json`。
 
@@ -32,7 +33,9 @@ WorkBuddy 驱动（`packages/harness-driver-workbuddy`）使用支持 HTTP ACP �
 
 ## Antigravity 和 Gemini CLI 凭证
 
-**开发版**（`main` 分支）新增 Gemini CLI 驱动（`packages/harness-driver-gemini`），并支持为 Antigravity 和 Gemini CLI 单独保存密钥。v1.2.0 中的 Antigravity 沿用 CLI 登录。
+**开发版**（`main` 分支）新增 Gemini CLI 驱动（`packages/harness-driver-gemini`），并支持为 Antigravity 和 Gemini CLI 单独保存密钥。开发版还通过 ACP 新增 Qwen Code（`packages/harness-driver-qwen-code`）。v1.2.0 中的 Antigravity 沿用 CLI 登录。
+
+Qwen Code 复用 `~/.qwen/settings.json` 中的服务商配置、环境变量或其交互式 `/auth` 登录。
 
 管理员可以在**设置 → Runtime** 中分别为两个 CLI 保存 Gemini API Key。运行服务会先用新密钥查询 Gemini 模型目录，验证失败时保留原密钥。要确认模型能否回复，请使用对应的 Runtime 发送一条消息。
 

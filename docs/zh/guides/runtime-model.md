@@ -91,7 +91,7 @@ v1.2.0 提供 **请求批准** 和 **完全访问权限** 两种模式。主机�
 
 ## 开发版说明
 
-以下功能适用于从 `main` 分支构建的开发版，v1.2.0 尚未提供。开发版还支持 [Gemini CLI](../reference/runtimes.md#antigravity-and-gemini-cli-credentials)。
+以下功能适用于从 `main` 分支构建的开发版，v1.2.0 尚未提供。开发版还支持 [Gemini CLI](../reference/runtimes.md#antigravity-and-gemini-cli-credentials)和 Qwen Code（`qwen`）。
 
 在**设置 → Runtime**中，当前运行时单独列在顶部，其余运行时按「可直接使用」和「待设置或不可用」分组。打开任意运行时条目可查看连接状态和对应设置。
 
@@ -134,6 +134,12 @@ OpenCode 2.x 先加载最近的历史消息，向前翻页时再读取更早的�
 有密钥时，hi harness 会在临时会话中检查 Gemini API 返回的聊天模型，只补充当前 CLI 接受的模型。如果某页加载失败，列表会保留 CLI 返回的模型和已加载的模型，下次刷新时重试。
 
 保存或清除密钥后，Antigravity 会继续使用已有旁聊和主机设置。开发版新安装的 CLI 为 1.5.31。聊天权限菜单新增 **自动批准编辑**，允许 Antigravity 自动编辑工作区内的文件。执行命令等其他操作仍按原有规则审批。
+
+### Qwen Code（开发版）
+
+Qwen Code 通过 `qwen --acp` 连接。若主机上没有可用的 CLI，可点击**安装**，Runtime 会在自己的目录中安装私有副本，不修改系统 `PATH`。Qwen Code 沿用 `~/.qwen/settings.json` 中的服务商配置、环境变量及登录状态。如需登录或切换服务商，请在 Runtime 主机终端运行 `qwen` 并完成 `/auth`，然后点击**重新检测**。
+
+该驱动保留 CLI 原生的模型列表和推理档位。权限模式对应会话内的模式：**请求批准**使用 CLI 默认或计划规则，**自动**在可用时映射为自动编辑，**完全访问权限**在二次确认后映射为 CLI 的 YOLO 模式。
 
 ### Claude Code（开发版）
 

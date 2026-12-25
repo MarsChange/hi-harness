@@ -1441,6 +1441,10 @@ export const zhCN = {
   'settings.harnessSettings.workBuddyLocal': '请在本机的单用户 Runtime 中登录 WorkBuddy。',
   'settings.harnessSettings.usesYourConfiguredGemini':
     '使用本机已安装的 Gemini CLI（gemini）及其账号或 API Key 模型。',
+  'settings.harnessSettings.usesYourConfiguredQwenCode':
+    '使用本机已安装的 Qwen Code（qwen）及其账号、服务商配置和模型。',
+  'settings.harnessSettings.qwenCodeSignIn':
+    '如需登录，请在服务主机终端运行下面的命令，然后输入 /auth 完成配置，再点击「重新检测」。',
   'settings.harnessSettings.cliInstalled': '{runtime} CLI 已安装。',
   'settings.harnessSettings.antigravitySignIn':
     '可沿用已有登录。如需登录，在服务主机运行 agy acp --login，然后重新检查。',
@@ -3605,6 +3609,7 @@ export const zhCN = {
   'settings.runtime.workBuddyVendor': '腾讯',
   'settings.runtime.workbuddy': '安装腾讯 CodeBuddy CLI，使用微信扫码登录 WorkBuddy。',
   'settings.runtime.gemini': '使用 Google 账号登录，或配置 API Key。',
+  'settings.runtime.qwen-code': '沿用 Qwen Code 的配置，并在终端完成登录或 /auth。',
   'settings.runtime.opencode': '连接服务主机上的 OpenCode，沿用已有凭据。',
   'settings.runtime.antigravity': '安装后使用 Google 账号登录。',
   'settings.runtime.dsh': '沿用已有的模型配置，或添加 API Key。',
@@ -5634,6 +5639,10 @@ export const en = {
     'Sign in to WorkBuddy on a local, single-user Runtime.',
   'settings.harnessSettings.usesYourConfiguredGemini':
     'Uses your installed Gemini CLI (gemini) and account or API key models.',
+  'settings.harnessSettings.usesYourConfiguredQwenCode':
+    'Uses your installed Qwen Code CLI (qwen), account or provider configuration, and models.',
+  'settings.harnessSettings.qwenCodeSignIn':
+    'To sign in, run the command below on the service host, then enter /auth, and select Check again.',
   'settings.harnessSettings.cliInstalled': '{runtime} CLI is installed.',
   'settings.harnessSettings.antigravitySignIn':
     'Use your existing sign-in or run agy acp --login on the Runtime host, then click Check again.',
@@ -7997,6 +8006,8 @@ export const en = {
   'settings.runtime.workbuddy':
     'Install Tencent CodeBuddy CLI and sign in to WorkBuddy with WeChat.',
   'settings.runtime.gemini': 'Sign in with Google or configure an API key.',
+  'settings.runtime.qwen-code':
+    'Reuse Qwen Code configuration and complete sign-in or /auth in a terminal.',
   'settings.runtime.opencode':
     'Connect to OpenCode on the service host using your saved credentials.',
   'settings.runtime.antigravity': 'Sign in with your Google account after installing.',

@@ -1,6 +1,6 @@
 # Runtime support
 
-hi harness 1.2.0 supports seven Harnesses. Once configured, any of them can power Main Chat.
+hi harness 1.2.0 supports seven Harnesses. Development builds from `main` also add Gemini CLI and Qwen Code (`qwen`). Once configured, any of them can power Main Chat.
 
 ![Codex, Claude Code, OpenCode, OpenClaw, Pi, Antigravity, and DeepSeek Harness.](../assets/readme/hero-en.webp)
 
@@ -23,6 +23,7 @@ Driver selection makes a runtime available for configuration. Its live capabilit
 | Pi               | A compatible Pi CLI on the service host and a reachable model.                 | `packages/harness-driver-pi`          |
 | Antigravity      | The Antigravity CLI (`agy`) and an authenticated CLI session.                  | `packages/harness-driver-antigravity` |
 | DeepSeek Harness | The `dsh` CLI with a model provider and credentials configured.                | `packages/harness-driver-dsh`         |
+| Qwen Code        | The `qwen` CLI with an existing provider configuration or sign-in.             | `packages/harness-driver-qwen-code`   |
 
 See the [v1.2.0 driver list](https://github.com/hi-harness/hi-harness/blob/v1.2.0/distributions/public/harness.build.json). For a custom build, check `distributions/public/harness.build.json` in your checkout.
 
@@ -32,7 +33,9 @@ The WorkBuddy driver (`packages/harness-driver-workbuddy`) uses a compatible HTT
 
 ## Antigravity and Gemini CLI credentials
 
-**Development builds** from `main` add the Gemini CLI driver (`packages/harness-driver-gemini`) and support separate saved keys for Antigravity and Gemini CLI. In v1.2.0, Antigravity uses the existing CLI sign-in.
+**Development builds** from `main` add the Gemini CLI driver (`packages/harness-driver-gemini`) and support separate saved keys for Antigravity and Gemini CLI. They also add Qwen Code (`packages/harness-driver-qwen-code`) over ACP. In v1.2.0, Antigravity uses the existing CLI sign-in.
+
+Qwen Code reuses the provider configuration in `~/.qwen/settings.json`, environment variables, or its interactive `/auth` setup.
 
 In **Settings → Runtime**, an administrator can save a separate Gemini API key for each CLI. The Runtime checks the new key against the Gemini model catalog before replacing the previous key. If the check fails, the previous key stays in use. To verify a model response, send a message using that runtime.
 

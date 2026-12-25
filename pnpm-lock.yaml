@@ -1106,6 +1106,16 @@ importers:
         specifier: 22.20.5
         version: 22.20.5
 
+  packages/harness-driver-qwen-code:
+    dependencies:
+      '@hi-harness/harness-adapter':
+        specifier: workspace:*
+        version: link:../harness-adapter
+    devDependencies:
+      '@types/node':
+        specifier: 22.20.5
+        version: 22.20.5
+
   packages/harness-driver-workbuddy:
     dependencies:
       '@hi-harness/harness-adapter':

@@ -289,7 +289,8 @@ export function createRuntimeConversationService(options: RuntimeConversationOpt
       profile?.kind === 'claude-code' ||
       profile?.kind === 'gemini' ||
       profile?.kind === 'workbuddy' ||
-      profile?.kind === 'antigravity'
+      profile?.kind === 'antigravity' ||
+      profile?.kind === 'qwen-code'
     )
       return ['ask', 'auto', 'full'];
     return [];
@@ -2428,7 +2429,9 @@ export function createRuntimeConversationService(options: RuntimeConversationOpt
         resolvedModel = await options.defaultModel?.(context, profileId);
       } catch (error) {
         if (
-          (selectedProfile.kind !== 'pi' && selectedProfile.kind !== 'gemini') ||
+          (selectedProfile.kind !== 'pi' &&
+            selectedProfile.kind !== 'gemini' &&
+            selectedProfile.kind !== 'qwen-code') ||
           !(error instanceof ApplicationError || error instanceof ChannelError) ||
           error.code !== 'unavailable'
         )
@@ -3450,6 +3453,8 @@ function harnessSourceLabel(kind: import('@hi-harness/contracts').RuntimeKind): 
       return 'Gemini CLI';
     case 'dsh':
       return 'DeepSeek Harness';
+    case 'qwen-code':
+      return 'Qwen Code';
     default:
       return kind;
   }

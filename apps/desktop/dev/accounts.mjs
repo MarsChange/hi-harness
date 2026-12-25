@@ -231,6 +231,7 @@ export function desktopAccounts(
     const antigravityInstall =
       method === 'POST' && path === '/v1/harness-installations/antigravity/install';
     const geminiInstall = method === 'POST' && path === '/v1/harness-installations/gemini/install';
+    const qwenInstall = method === 'POST' && path === '/v1/harness-installations/qwen-code/install';
     const workBuddyInstall =
       method === 'POST' && path === '/v1/harness-installations/workbuddy/install';
     const claudeInstall =
@@ -240,6 +241,7 @@ export function desktopAccounts(
       dshInstall ||
       antigravityInstall ||
       geminiInstall ||
+      qwenInstall ||
       claudeInstall ||
       workBuddyInstall
         ? postCliInstall
@@ -788,15 +790,15 @@ export function desktopAccounts(
                 '/v1/harness-installations/codex?view=selected',
               ].includes(target)) ||
             (request.method === 'GET' &&
-              /^\/v1\/harness-installations\/(?:(?:pi|codex|openclaw|opencode|antigravity|gemini|claude-code|dsh|workbuddy)\/status|(?:dsh|gemini|antigravity|opencode|workbuddy)\/setup)$/.test(
+              /^\/v1\/harness-installations\/(?:(?:pi|codex|openclaw|opencode|antigravity|gemini|qwen-code|claude-code|dsh|workbuddy)\/status|(?:dsh|gemini|antigravity|opencode|workbuddy)\/setup)$/.test(
                 target,
               )) ||
             (request.method === 'POST' &&
-              /^\/v1\/harness-installations\/(?:(?:pi|codex|openclaw|opencode|antigravity|gemini|claude-code|dsh|workbuddy)\/install(?:\/cancel)?|(?:dsh|gemini|antigravity|workbuddy)\/configure|(?:dsh|workbuddy)\/configure\/cancel|(?:openclaw|opencode)\/connect)$/.test(
+              /^\/v1\/harness-installations\/(?:(?:pi|codex|openclaw|opencode|antigravity|gemini|qwen-code|claude-code|dsh|workbuddy)\/install(?:\/cancel)?|(?:dsh|gemini|antigravity|workbuddy)\/configure|(?:dsh|workbuddy)\/configure\/cancel|(?:openclaw|opencode)\/connect)$/.test(
                 target,
               )) ||
             (request.method === 'GET' &&
-              /^\/v1\/runtime-profiles(?:\?(?:kind=(?:pi|codex|openclaw|opencode|antigravity|gemini|dsh|workbuddy|claude-code)(?:&view=(?:main|selection)(?:&profileId=[a-zA-Z0-9_-]{1,100})?)?|view=(?:main|selection)(?:&profileId=[a-zA-Z0-9_-]{1,100})?)|\/[a-zA-Z0-9_-]+\/(?:models|sidechat-permission))?$/.test(
+              /^\/v1\/runtime-profiles(?:\?(?:kind=(?:pi|codex|openclaw|opencode|antigravity|gemini|qwen-code|dsh|workbuddy|claude-code)(?:&view=(?:main|selection)(?:&profileId=[a-zA-Z0-9_-]{1,100})?)?|view=(?:main|selection)(?:&profileId=[a-zA-Z0-9_-]{1,100})?)|\/[a-zA-Z0-9_-]+\/(?:models|sidechat-permission))?$/.test(
                 target,
               )) ||
             (request.method === 'POST' &&

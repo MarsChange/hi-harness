@@ -101,6 +101,7 @@ import { client } from '../../host/chat-client.js';
 
 import { readChatProfiles, resolveChatProfiles } from './chat-profiles.js';
 import {
+  canUseModelSelection,
   currentModelChoice,
   modelKey,
   modelSelectionKey,
@@ -1059,12 +1060,14 @@ export function ChatView({
       ? modelKey(chat.model)
       : '';
   const listedSelection = Boolean(listedModel);
-  const canUseModel = Boolean(
-    active(chat) ||
-      (historyKind && historyKind !== 'pi' && historyKind !== 'codex' && !models.length) ||
-      (chat?.model &&
-        (listedModel ? listedModel.available !== false : !historyKind && chat.kind !== 'codex')),
-  );
+  const canUseModel = canUseModelSelection({
+    active: active(chat),
+    historyKind,
+    kind: chat?.kind,
+    current: chat?.model,
+    listed: listedModel,
+    modelCount: models.length,
+  });
   const chatRef = useRef<ChatSnapshot | undefined>(initialChat);
   const selectionPending = useRef(false);
   const [optimisticExecution, setOptimisticExecution] = useState<{
@@ -4069,9 +4072,15 @@ export function ChatView({
                 <Icon name="plus" />
               </button>
               {chat &&
-                (['codex', 'pi', 'claude-code', 'antigravity', 'gemini', 'workbuddy'].includes(
-                  chat.kind,
-                ) ||
+                ([
+                  'codex',
+                  'pi',
+                  'claude-code',
+                  'antigravity',
+                  'gemini',
+                  'qwen-code',
+                  'workbuddy',
+                ].includes(chat.kind) ||
                   (chat.kind === 'opencode' && !!chat.permission)) && (
                   <PermissionMenu
                     label={t('desktop.chat.permission', {

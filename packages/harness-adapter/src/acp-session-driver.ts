@@ -165,6 +165,7 @@ export interface AcpModelInfo {
   modelId: string;
   name?: string;
   description?: string;
+  _meta?: Record<string, unknown>;
 }
 
 export interface AcpModeInfo {
@@ -646,6 +647,9 @@ export interface AcpManagedSession {
   availableModes?: readonly AcpModeInfo[];
   activeModelId?: string;
   initialModelId?: string;
+  resolvedModelId?: string;
+  resolvedSelectionKey?: string;
+  nativeModels?: readonly AcpModelInfo[];
   modelConfigId?: string;
   activePermission?: Snapshot['permission'];
   activeSystemPrompt: string;
@@ -674,19 +678,26 @@ export function findAcpModelConfig(result: AcpSessionResult): AcpConfigOption | 
     : undefined;
 }
 
-export function extractAcpModels(result: AcpSessionResult): HarnessModel[] {
+export function extractAcpModels(
+  result: AcpSessionResult,
+  providerFor?: (item: AcpModelInfo) => string | undefined,
+): HarnessModel[] {
   const models = result.models?.availableModels;
   if (Array.isArray(models) && models.length) {
     const defaultId = result.models?.currentModelId;
     return models
       .filter((item) => typeof item.modelId === 'string' && item.modelId)
-      .map((item) => ({
-        id: item.modelId,
-        name: item.name || item.modelId,
-        source: 'native' as const,
-        ...(item.description ? { description: item.description } : {}),
-        ...(item.modelId === defaultId ? { isDefault: true } : {}),
-      }));
+      .map((item) => {
+        const provider = providerFor?.(item);
+        return {
+          id: item.modelId,
+          name: item.name || item.modelId,
+          source: 'native' as const,
+          ...(provider ? { provider } : {}),
+          ...(item.description ? { description: item.description } : {}),
+          ...(item.modelId === defaultId ? { isDefault: true } : {}),
+        };
+      });
   }
   const config = findAcpModelConfig(result);
   if (!config || !Array.isArray(config.options)) return [];
@@ -732,6 +743,10 @@ export function mapAcpUsage(raw: unknown): TokenUsage | undefined {
     reasoningOutputTokens,
     totalTokens,
   };
+}
+
+function modelSelectionKey(selection: ModelSelection | undefined): string {
+  return selection ? `${selection.provider ?? ''}\u0000${selection.id}` : '';
 }
 
 function mapApprovalKind(kind: unknown): 'command' | 'file-change' | 'tool' {
@@ -832,6 +847,35 @@ export abstract class AcpSessionDriver implements DriverPort {
     };
   }
 
+  /** Stable provider connection identity for a native model, when the ACP peer exposes one. */
+  protected modelProvider(_model: AcpModelInfo): string | undefined {
+    return undefined;
+  }
+
+  protected matchModelSelection(model: AcpModelInfo, selection: ModelSelection): boolean {
+    const provider = this.modelProvider(model);
+    return (
+      model.modelId === selection.id &&
+      (selection.provider === undefined ||
+        provider === undefined ||
+        provider === selection.provider)
+    );
+  }
+
+  /** Resolve a requested model selection to the peer's native model ID. */
+  protected resolveNativeModelId(
+    selection: ModelSelection | undefined,
+    nativeModels: readonly AcpModelInfo[] | undefined,
+  ): string | undefined {
+    if (!selection) return undefined;
+    if (selection.provider === undefined) return selection.id;
+    const models = nativeModels ?? [];
+    if (!models.length) throw new Error('model_provider_unavailable');
+    const matches = models.filter((item) => this.matchModelSelection(item, selection));
+    if (matches.length !== 1) throw new Error('model_provider_unavailable');
+    return matches[0]!.modelId;
+  }
+
   protected mapUsage(raw: unknown): TokenUsage | undefined {
     return mapAcpUsage(raw);
   }
@@ -904,7 +948,7 @@ export abstract class AcpSessionDriver implements DriverPort {
     _env: NodeJS.ProcessEnv,
     _client: AcpConnection,
   ): Promise<{ models: HarnessModel[]; cacheable: boolean }> {
-    const models = extractAcpModels(created);
+    const models = extractAcpModels(created, (item) => this.modelProvider(item));
     return { models, cacheable: models.length > 0 };
   }
 
@@ -1179,7 +1223,9 @@ export abstract class AcpSessionDriver implements DriverPort {
     if (this.disposed) throw new Error('Driver disposed');
     this.mapPermissionMode(snapshot.permission);
     const cwd = snapshot.cwd ?? this.options.cwd;
-    const targetModelId = snapshot.model?.id ?? this.options.model;
+    const requestedSelection =
+      snapshot.model ?? (this.options.model ? { id: this.options.model } : undefined);
+    let targetModelId = requestedSelection?.id;
     const bridge = snapshot.tools.length
       ? await AcpMcpHttpBridge.start(snapshot.tools, this.mcpBridgeOptions())
       : undefined;
@@ -1228,19 +1274,33 @@ export abstract class AcpSessionDriver implements DriverPort {
       const nativeId = result.sessionId || resumeId;
       if (!nativeId) throw new Error(`${this.label} ACP returned no sessionId`);
 
-      const hasNativeModels =
-        Array.isArray(result.models?.availableModels) && result.models.availableModels.length > 0;
+      const nativeModelInfos = Array.isArray(result.models?.availableModels)
+        ? result.models.availableModels.filter(
+            (item) => typeof item?.modelId === 'string' && item.modelId.length > 0,
+          )
+        : [];
+      const hasNativeModels = nativeModelInfos.length > 0;
       const modelConfig = findAcpModelConfig(result);
       const modelConfigId = modelConfig?.id;
       let activeModelId = hasNativeModels
         ? result.models?.currentModelId
         : (modelConfig?.currentValue ?? result.models?.currentModelId ?? targetModelId);
+      if (snapshot.model?.provider) {
+        if (!hasNativeModels) throw new Error('model_provider_unavailable');
+        targetModelId = this.resolveNativeModelId(snapshot.model, nativeModelInfos);
+        const active = nativeModelInfos.find((item) => item.modelId === activeModelId);
+        if (
+          targetModelId === activeModelId &&
+          (!active || this.modelProvider(active) !== snapshot.model.provider)
+        )
+          throw new Error('model_provider_unavailable');
+      }
       const initialModelId = activeModelId;
       if (targetModelId) {
         await this.applySelection(
           client,
           nativeId,
-          snapshot.model ?? { id: targetModelId },
+          { ...requestedSelection, id: targetModelId },
           activeModelId,
           modelConfigId,
           !hasNativeModels && Boolean(modelConfigId),
@@ -1272,6 +1332,11 @@ export abstract class AcpSessionDriver implements DriverPort {
         ...(availableModes ? { availableModes } : {}),
         ...(activeModelId ? { activeModelId } : {}),
         ...(initialModelId ? { initialModelId } : {}),
+        ...(targetModelId ? { resolvedModelId: targetModelId } : {}),
+        ...(requestedSelection
+          ? { resolvedSelectionKey: modelSelectionKey(requestedSelection) }
+          : {}),
+        ...(hasNativeModels ? { nativeModels: nativeModelInfos } : {}),
         ...(modelConfigId ? { modelConfigId } : {}),
         ...(activePermission ? { activePermission } : {}),
         activeSystemPrompt: snapshot.systemPrompt ?? '',
@@ -1325,18 +1390,24 @@ export abstract class AcpSessionDriver implements DriverPort {
     const session = this.sessions.get(nativeId);
     if (!session) throw new Error('Native session not found');
     if (session.quarantined) throw new Error(`${this.label} session retired after cancellation`);
-    const target = model?.id ?? this.options.model ?? session.initialModelId;
+    const requested = model ?? (this.options.model ? { id: this.options.model } : undefined);
+    const target = requested
+      ? this.resolveNativeModelId(requested, session.nativeModels)
+      : session.initialModelId;
     if (!target && session.activeModelId) throw new Error('In-session model change unsupported');
     if (target) {
       await this.applySelection(
         session.client,
         nativeId,
-        model ?? { id: target },
+        { ...requested, id: target },
         session.activeModelId,
         session.modelConfigId,
       );
       session.activeModelId = target;
     }
+    if (target) session.resolvedModelId = target;
+    else delete session.resolvedModelId;
+    session.resolvedSelectionKey = modelSelectionKey(requested);
     if (model) session.snapshot.model = model;
     else delete session.snapshot.model;
   }
@@ -1568,16 +1639,29 @@ export abstract class AcpSessionDriver implements DriverPort {
     };
 
     try {
-      const targetModelId = session.snapshot.model?.id ?? this.options.model;
+      const requested =
+        session.snapshot.model ?? (this.options.model ? { id: this.options.model } : undefined);
+      const selectionKey = modelSelectionKey(requested);
+      const targetModelId =
+        session.resolvedModelId !== undefined && session.resolvedSelectionKey === selectionKey
+          ? session.resolvedModelId
+          : this.resolveNativeModelId(requested, session.nativeModels);
       if (targetModelId) {
         await this.applySelection(
           session.client,
           nativeId,
-          session.snapshot.model ?? { id: targetModelId },
+          { ...requested, id: targetModelId },
           session.activeModelId,
           session.modelConfigId,
         );
         session.activeModelId = targetModelId;
+      }
+      if (targetModelId) {
+        session.resolvedModelId = targetModelId;
+        session.resolvedSelectionKey = selectionKey;
+      } else {
+        delete session.resolvedModelId;
+        delete session.resolvedSelectionKey;
       }
 
       if (session.snapshot.permission && session.snapshot.permission !== session.activePermission) {
