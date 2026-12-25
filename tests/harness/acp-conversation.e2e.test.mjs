@@ -1092,7 +1092,7 @@ test('OpenCode ACP configuration resolves scoped homes and rechecks only the man
   assert.deepEqual(await availability(), { 'managed-acp': 'ready', 'pinned-acp': 'ready' });
 });
 
-test('WorkBuddy uses the verified original CLI after a history miss and fails closed on an account change', async (t) => {
+test('WorkBuddy side chat uses the verified original CLI after a history miss and fails closed on an account change', async (t) => {
   const root = await mkdtemp(join(tmpdir(), 'hh-workbuddy-switch-'));
   const kind = 'workbuddy';
   const script = fileURLToPath(
@@ -1121,7 +1121,7 @@ test('WorkBuddy uses the verified original CLI after a history miss and fails cl
   const client = await startClient(t, root, [{ profileId: kind, kind, cwd: root }], installations, {
     main: { toolNames: [] },
   });
-  const { conversationId } = await client.main(kind);
+  const { conversationId } = await client.createHistoryDraft(kind, 'workbuddy-upgrade');
   async function turn(label, status) {
     await client.send(conversationId, label, label);
     return t.waitFor(
@@ -1135,6 +1135,7 @@ test('WorkBuddy uses the verified original CLI after a history miss and fails cl
     );
   }
   const first = await turn('original', 'succeeded');
+  assert.ok(first.nativeSessionId);
   await client.installHarness(kind);
   assert.equal((await turn('upgrade', 'succeeded')).nativeSessionId, first.nativeSessionId);
   await client.restart();
@@ -1161,7 +1162,7 @@ test('WorkBuddy uses the verified original CLI after a history miss and fails cl
   assert.equal(methods.filter((m) => m === 'session/prompt').length, 4);
 });
 
-test('WorkBuddy as the only local harness preserves Main, attachments, side chat selection and Goal tools across restart', async (t) => {
+test('WorkBuddy rebuilds Main and Goal from hi harness history and resumes only the native side chat after restart', async (t) => {
   const root = await mkdtemp(join(tmpdir(), 'hh-workbuddy-chat-'));
   const kind = 'workbuddy';
   const script = fileURLToPath(
@@ -1204,20 +1205,28 @@ test('WorkBuddy as the only local harness preserves Main, attachments, side chat
   const file = join(await client.workspace(), '.hh-attachments', 't1', 'notes.md');
   await mkdir(join(file, '..'), { recursive: true });
   await writeFile(file, '# Example');
-  async function send(id, text, key, expected) {
-    const replies = (s) => s.messages.filter((m) => m.role === 'assistant');
-    const count = replies(await client.get(id)).length;
+  async function runTurn(id, text, key) {
     await client.send(id, text, key);
     return t.waitFor(
       async () => {
         const snapshot = await client.get(id);
-        assert.equal(snapshot.status, 'succeeded');
-        assert.equal(replies(snapshot).length, count + 1);
-        assert.equal(replies(snapshot).at(-1).text, expected);
-        return snapshot.nativeSessionId;
+        assert.ok(
+          ['succeeded', 'failed', 'cancelled', 'unknown_outcome'].includes(snapshot.status),
+        );
+        return snapshot;
       },
       { timeout: 12000 },
     );
+  }
+  async function send(id, text, key, expected) {
+    const replies = (s) => s.messages.filter((m) => m.role === 'assistant');
+    const count = replies(await client.get(id)).length;
+    const snapshot = await runTurn(id, text, key);
+    assert.equal(snapshot.status, 'succeeded', snapshot.failureReason);
+    assert.equal(replies(snapshot).length, count + 1);
+    assert.equal(replies(snapshot).at(-1).text, expected);
+    assert.ok(snapshot.nativeSessionId);
+    return snapshot.nativeSessionId;
   }
   const original = await send(
     main.conversationId,
@@ -1225,45 +1234,58 @@ test('WorkBuddy as the only local harness preserves Main, attachments, side chat
     'first',
     'deep/high/default notes.md',
   );
-  assert.ok(original);
   const side = await client.createHistoryDraft(kind, 'workbuddy-side');
   await client.selectRuntime(side.conversationId, {
     profileId: kind,
     model: { id: 'deep', reasoningEffort: 'low' },
   });
-  assert.notEqual(await send(side.conversationId, 'hello', 'side', 'deep/low/default'), original);
-  await client.restart();
-  const resumed = await client.get(main.conversationId);
-  assert.equal(resumed.model.reasoningEffort, 'high');
-  assert.equal(
-    await send(main.conversationId, 'follow up', 'second', 'deep/high/default'),
-    original,
-  );
+  const sideId = await send(side.conversationId, 'hello', 'side', 'deep/low/default');
+  assert.notEqual(sideId, original);
   const goal = await client.followGoal({
     title: 'WorkBuddy Goal',
     description: 'Update via MCP',
     rules: [],
   });
   const chat = await client.goalConversation(goal.goalId, kind);
+  const planned = await runTurn(chat.conversationId, 'Plan the check', 'plan');
+  assert.equal(planned.status, 'succeeded', planned.failureReason);
+  assert.ok(planned.nativeSessionId);
+
+  await client.restart();
+  const resumed = await client.get(main.conversationId);
+  assert.equal(resumed.model.reasoningEffort, 'high');
+  const nextMain = await send(main.conversationId, 'follow up', 'second', 'deep/high/default');
+  assert.notEqual(nextMain, original);
+  assert.equal(
+    await send(side.conversationId, 'continue', 'side-follow-up', 'deep/low/default'),
+    sideId,
+  );
   const edit = {
     goalId: goal.goalId,
     expectedRevision: goal.revision,
     patch: { title: 'WorkBuddy updated' },
   };
-  await client.send(chat.conversationId, 'HH_TEST_EDIT ' + JSON.stringify(edit), 'goal');
-  const finished = await t.waitFor(
-    async () => {
-      const snapshot = await client.get(chat.conversationId);
-      assert.ok(['succeeded', 'failed', 'cancelled', 'unknown_outcome'].includes(snapshot.status));
-      return snapshot;
-    },
-    { timeout: 12000 },
+  const finished = await runTurn(
+    chat.conversationId,
+    'HH_TEST_EDIT ' + JSON.stringify(edit),
+    'goal',
   );
   const calls = finished.events
     .map(({ event }) => event)
     .filter((e) => e.type === 'tool_completed');
   for (const call of calls) assert.equal(call.failed, false, call.name + ' failed: ' + call.output);
   assert.equal(finished.status, 'succeeded', finished.failureReason);
+  assert.ok(finished.nativeSessionId);
+  assert.notEqual(finished.nativeSessionId, planned.nativeSessionId);
+  const prompts = (await readFile(join(root, 'prompts.jsonl'), 'utf8'))
+    .trim()
+    .split('\n')
+    .map((line) => JSON.parse(line));
+  assert.match(prompts.find((p) => p.sessionId === nextMain).input, /Check file/);
+  assert.match(
+    prompts.find((p) => p.sessionId === finished.nativeSessionId).input,
+    /Plan the check/,
+  );
   assert.deepEqual(
     calls.map((call) => call.name),
     ['goals_edit', 'goals_publish_progress', 'goals_edit'],
@@ -1277,11 +1299,11 @@ test('WorkBuddy as the only local harness preserves Main, attachments, side chat
   );
   const methods = (await readFile(join(root, 'methods'), 'utf8')).split('\n');
   assert.equal(methods.filter((m) => m === 'authenticate').length, 2);
-  assert.ok(methods.includes('session/load'));
+  assert.equal(methods.filter((m) => m === 'session/load').length, 1);
 });
 
 test(
-  'installed WorkBuddy restores native context after restarting the Runtime',
+  'installed WorkBuddy restores native side chat context after restarting the Runtime',
   { skip: !process.env.HH_LIVE_WORKBUDDY_MODEL, timeout: 120000 },
   async (t) => {
     const { createHarnessInstallations } = await import(
@@ -1297,28 +1319,27 @@ test(
       createHarnessInstallations(root, root),
       { main: { toolNames: [] } },
     );
-    const main = await client.main(kind);
-    assert.ok(main.model?.id);
+    const { conversationId } = await client.createHistoryDraft(kind, 'workbuddy-live');
     const model = {
       id: process.env.HH_LIVE_WORKBUDDY_MODEL,
       ...(process.env.HH_LIVE_WORKBUDDY_EFFORT && {
         reasoningEffort: process.env.HH_LIVE_WORKBUDDY_EFFORT,
       }),
     };
-    await client.selectRuntime(main.conversationId, { profileId: kind, model });
+    await client.selectRuntime(conversationId, { profileId: kind, model });
     const nonce = 'WB' + randomUUID().slice(0, 8);
     const sent = new Set();
     async function turn(text, index) {
-      await client.send(main.conversationId, text, 'native-' + index);
+      await client.send(conversationId, text, 'native-' + index);
       return t.waitFor(
         async () => {
-          const snapshot = await client.get(main.conversationId);
+          const snapshot = await client.get(conversationId);
           if (snapshot.status === 'awaiting_approval') {
             const ref = snapshot.events.filter((e) => e.event.type === 'approval_required').at(-1)
               ?.event.approvalRef;
             if (ref && !sent.has(ref)) {
               sent.add(ref);
-              await client.respondApproval(main.conversationId, ref, 'deny');
+              await client.respondApproval(conversationId, ref, 'deny');
             }
           }
           assert.equal(snapshot.status, 'succeeded');

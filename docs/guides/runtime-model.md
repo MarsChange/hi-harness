@@ -103,7 +103,9 @@ During initial setup, search for **WorkBuddy** or **CodeBuddy**. Choose **Instal
 2. If the CLI needs authorization, choose **Sign in to WorkBuddy** and then **Open sign-in page**. You can scan the QR code with WeChat. The npm CLI opens the Chinese CodeBuddy site. The bundled CLI opens the WorkBuddy site. Each client may require a separate sign-in.
 3. Select WorkBuddy for your main chat. Check the default model before sending, or select another available model and reasoning level. Side chats keep their own selections.
 
-After restarting, use the same OS user, CLI, account and workspace. If an upgrade cannot find the original session, the Runtime checks the original CLI when it is still available. If recovery fails, restore the original account, workspace and CLI, or start a new side chat. Your messages stay in hi harness. When a connection drops during a tool call, inspect the result before retrying to avoid repeating the action. For exhausted credits, select an available model or check your WorkBuddy plan.
+After the Runtime restarts, Main and Goal chats start new WorkBuddy sessions with context from the messages saved in hi harness. Only side chats resume the original WorkBuddy session.
+
+To continue a side chat, use the same OS user, CLI, account and workspace. If an upgrade cannot find the original session, the Runtime checks the original CLI when it is still available. If recovery fails, restore the original account, workspace and CLI, or start a new side chat. Your messages stay in hi harness. When a connection drops during a tool call, inspect the result before retrying to avoid repeating the action. For exhausted credits, select an available model or check your WorkBuddy plan.
 
 ### OpenCode 2.x in development builds
 

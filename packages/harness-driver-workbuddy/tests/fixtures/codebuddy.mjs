@@ -282,6 +282,11 @@ const server = createServer(async (req, res) => {
     case 'session/prompt': {
       assert.equal(params.sessionId, sessionId);
       const input = params.prompt.map((b) => b.text ?? '').join('\n');
+      if (scenario === 'login')
+        appendFileSync(
+          join(directory, 'prompts.jsonl'),
+          JSON.stringify({ sessionId, input }) + '\n',
+        );
       inFlight = { response: res };
       const finish = (stopReason = 'end_turn') => reply({ stopReason });
       if (input.endsWith('DRIFT')) {

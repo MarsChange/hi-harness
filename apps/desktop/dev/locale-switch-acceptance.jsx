@@ -344,7 +344,7 @@ function workBuddyHistory() {
     conversationId: 'wb-chat',
     kind: 'workbuddy',
     profileId: 'workbuddy',
-    purpose: 'main',
+    purpose: 'history',
     messages: [],
     events: [],
     runs: [],
