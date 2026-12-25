@@ -12,6 +12,17 @@
   --card-tab-content-gutter: var(--card-tab-title-gutter);
 }
 
+.updates-page.card-tab .card-tab-surface:has(> .progress-empty) {
+  display: flex;
+  flex-direction: column;
+  min-height: 100%;
+}
+
+.updates-page.card-tab .card-tab-surface > .progress-empty {
+  flex: 1;
+  width: auto;
+}
+
 .updates-page.card-tab .card-tab-surface > .progress-header {
   flex-wrap: nowrap;
   margin-block-end: 16px;

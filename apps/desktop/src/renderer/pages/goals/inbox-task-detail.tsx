@@ -10,6 +10,7 @@ import { WorkspaceTaskSheet, type WorkspaceDrafts } from './workspace-task-sheet
 import type { TaskSaveResult } from './goal-task-editor.js';
 
 export function InboxTaskDetail({
+  readOnly,
   task,
   tasks,
   agentName,
@@ -26,6 +27,7 @@ export function InboxTaskDetail({
   onCompose,
   latestDelta,
 }: {
+  readOnly: boolean;
   task: Task;
   tasks: readonly Task[];
   agentName: string;
@@ -43,7 +45,7 @@ export function InboxTaskDetail({
   latestDelta?: ProgressFeedDelta | undefined;
 }) {
   const goalId = task.goalId;
-  const editable = !!goalId && task.state !== 'awaiting_confirmation';
+  const editable = !readOnly && !!goalId && task.state !== 'awaiting_confirmation';
 
   useEffect(() => {
     if (compact) return;

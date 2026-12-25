@@ -1,9 +1,3 @@
-.goal-task-panel:has(.workspace-schedule) > .goal-detail-tasks {
-  display: none;
-}
-.goal-workspace .goal-task-panel .schedules-list:has(.workspace-schedule) {
-  padding: 0;
-}
 .workspace-schedule {
   container-type: inline-size;
 }
@@ -375,10 +369,9 @@ dialog.drawer[open].prd-dialog.schedule-detail-dialog:has(.calendar-form) {
   justify-content: flex-end;
 }
 
-.goal-task-panel:has(.calendar-form) {
+.goal-side:has(.calendar-form) {
   padding-bottom: 0;
 }
-.goal-workspace .goal-task-panel .schedules-list:has(.calendar-form),
 .workspace-schedule:has(.calendar-form) {
   height: 100%;
   min-height: 320px;

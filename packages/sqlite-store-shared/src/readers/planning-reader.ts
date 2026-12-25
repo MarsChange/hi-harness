@@ -249,6 +249,7 @@ function parseProgressMetaSafe(
       if (source) {
         cover = {
           source,
+          ...(typeof c['sha256'] === 'string' ? { sha256: c['sha256'] } : {}),
           ...(typeof c['alt'] === 'string' && c['alt'] ? { alt: c['alt'] } : {}),
         };
       }
@@ -271,6 +272,7 @@ function parseProgressMetaSafe(
         }
         list.push({
           ref: a['ref'],
+          ...(typeof a['sha256'] === 'string' ? { sha256: a['sha256'] } : {}),
           name: a['name'],
           ...(typeof a['mediaType'] === 'string' && a['mediaType']
             ? { mediaType: a['mediaType'] }
@@ -1169,18 +1171,21 @@ export function createSqlitePlanningReader(
       const subject = goalId ? " AND p.subject_type = 'goal' AND p.subject_id = ?" : '';
       const params = [...scopeValues(scope), ownerId, ...(goalId ? [goalId] : [])];
       const db = resolveDb(scope);
-      if (!db) return { items: [], latestSeq: 0 };
+      const includeTotal = !!goalId && !after && query.afterSeq === undefined;
+      if (!db) return { items: [], latestSeq: 0, ...(includeTotal ? { totalCount: 0 } : {}) };
 
       const startedReadTx = !db.isTransaction;
       if (startedReadTx) db.exec('BEGIN DEFERRED');
       try {
-        // Read the latest matching seq from the exact same WAL read snapshot (never derived from top date row).
-        const maxRow = prepareCached(
+        // Read the count and sequence in the same snapshot as the page. Constrain the
+        // aggregate to this goal's index range even before SQLite has table statistics.
+        const stats = prepareCached(
           db,
-          `SELECT COALESCE(MAX(p.seq), 0) AS max_seq FROM progress p
+          `SELECT COALESCE(MAX(p.seq), 0) AS max_seq${includeTotal ? ', COUNT(*) AS total_count' : ''}
+           FROM progress p${goalId ? ' INDEXED BY progress_subject' : ''}
            WHERE ${PROGRESS_SCOPE_WHERE} AND p.owner_id = ?${subject}`,
         ).get(...params);
-        const latestSeq = Number(maxRow?.['max_seq'] ?? 0);
+        const latestSeq = Number(stats?.['max_seq'] ?? 0);
 
         if (query.afterSeq !== undefined) {
           if (!Number.isSafeInteger(query.afterSeq) || query.afterSeq < 0) {
@@ -1264,20 +1269,19 @@ export function createSqlitePlanningReader(
 
         const items = attachTaskTitles(db, scope, selected);
         const last = items[items.length - 1];
-        return hasMore && last
-          ? {
-              items,
-              nextCursor: Buffer.from(
-                JSON.stringify([
-                  last.progress.recordedAt,
-                  last.seq,
-                  boundTz,
-                  ...(goalId ? [goalId] : []),
-                ]),
-              ).toString('base64url'),
-              latestSeq,
-            }
-          : { items, latestSeq };
+        const page: FeedProgressV2Result = { items, latestSeq };
+        if (includeTotal) page.totalCount = Number(stats?.['total_count'] ?? 0);
+        if (hasMore && last) {
+          page.nextCursor = Buffer.from(
+            JSON.stringify([
+              last.progress.recordedAt,
+              last.seq,
+              boundTz,
+              ...(goalId ? [goalId] : []),
+            ]),
+          ).toString('base64url');
+        }
+        return page;
       } finally {
         if (startedReadTx) db.exec('ROLLBACK');
       }

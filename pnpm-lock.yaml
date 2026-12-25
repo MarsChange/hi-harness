@@ -466,6 +466,9 @@ importers:
       jsqr:
         specifier: 1.4.0
         version: 1.4.0
+      micromark:
+        specifier: 4.0.3
+        version: 4.0.3
       react:
         specifier: 19.1.0
         version: 19.1.0
@@ -487,6 +490,9 @@ importers:
       remark-gfm:
         specifier: 4.0.1
         version: 4.0.1
+      unified:
+        specifier: 11.0.5
+        version: 11.0.5
     devDependencies:
       '@babel/core':
         specifier: 7.29.17

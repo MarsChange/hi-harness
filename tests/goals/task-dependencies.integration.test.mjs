@@ -207,17 +207,24 @@ test('the progress feed filters goals before paging and scopes cursors and new w
   await write(other.goalId, 'different');
   const latest = await read({ goalId });
   assert.equal(latest.items[0].progress.summary, 'second');
+  assert.equal(latest.totalCount, 2);
+  assert.equal((await read({})).totalCount, undefined);
   assert.ok(latest.nextCursor);
   const earlier = await read({ goalId, cursor: latest.nextCursor });
   assert.equal(earlier.items[0].progress.summary, 'first');
+  assert.equal(earlier.totalCount, undefined);
   assert.equal(earlier.nextCursor, undefined);
   await assert.rejects(read({ goalId: other.goalId, cursor: latest.nextCursor }), {
     code: 'invalid_request',
   });
-  assert.equal((await read({ goalId }, 'another-principal')).items.length, 0);
+  const unauthorized = await read({ goalId }, 'another-principal');
+  assert.equal(unauthorized.items.length, 0);
+  assert.equal(unauthorized.totalCount, 0);
   await write(other.goalId, 'outside');
   await write(goalId, 'third');
   const delta = await read({ goalId, afterSeq: latest.latestSeq });
+  assert.equal(delta.totalCount, undefined);
+  assert.equal((await read({ goalId })).totalCount, 3);
   assert.deepEqual(
     delta.items.map((row) => row.progress.summary),
     ['third'],

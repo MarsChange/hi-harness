@@ -120,7 +120,9 @@ The desktop development script checks whether its local runtime is already avail
 
 To check desktop appearance, confirm that Blue is selected on a fresh install. In **Settings → General**, change the accent, switch between light and dark mode, and reopen the app. Check the selected swatch, active sidebar icon, and the chat send and stop buttons. During first-run setup, switch between English and Chinese before submitting a name and again on the Agent screen. Check that the brand stays in place and that the content fades during the switch. On the Goals page, check the space above the heading and below the last starter card in English and Chinese. In a short window, scroll to the last card. Open the assistant panel and check the icon tabs and the text-width underline in both activity and schedule filters. For a pet with gaze frames, move out and back within 250 ms to check that the current pose holds. Check transitions between gaze and idle for stray pixels from adjacent frames. In **Output rules**, change the start and end times and restore the default hours. In **Models**, check the conversation, event handling, and image generation groups, including their pickers and configuration dialogs. Open **Create goal** and verify that focus starts on the heading and that Tab reaches the close button and the form.
 
-In **Tasks**, use an agent named Nova and check that the filter, task cards, and task details show **Nova负责** in Chinese and **Assigned to Nova** in English. Select the filter and verify that it shows only agent tasks. Expand a status group and check that goal headings and task cards indent one level at a time. Collapse adjacent status groups and check the spacing around their dividers. In both languages, focus **Search chats** and check for one outer focus ring with a visible text caret. Open a goal’s **More → View rules, tasks, and schedules** dialog and dismiss it with the mouse: focus should return to More without a ring. Tab navigation must still show the button’s focus indicator.
+In **Tasks**, use an agent named Nova and check that the filter, task cards, and task details show **Nova负责** in Chinese and **Assigned to Nova** in English. Select the filter and verify that it shows only agent tasks. Expand a status group and check that goal headings and task cards indent one level at a time. Collapse adjacent status groups and check the spacing around their dividers. In both languages, focus **Search chats** and check for one outer focus ring with a visible text caret.
+
+Open a goal with unread messages. Check that the goal row and the **Conversation** tab both show a red dot until you read the conversation. Select an entry in **Tasks** or **Schedules**. On wide screens, the details should open beside the list. On narrow screens, the details should stay in the same tab. Close the details and check that the list retains its position. In **Tracking rules**, edit a rule and dismiss the dialog with the mouse. Focus should return to the edit button without a ring. Tab navigation should still show the focus indicator.
 
 ### Desktop pet
 
@@ -165,6 +167,14 @@ Send A and B while a run is active. Return a message ID with an `unknown` steeri
 Hold a notification response across mute and unmute, then repeat across a foreground visit. Check that the list updates silently and that the next new item alerts once. On macOS, disable and re-enable result alerts while a claim is pending. Verify that the held result reports `failed`, queued results stay silent and a new approval can still appear.
 
 On macOS, drop the sync connection while a notification request is in flight. Return the old response after the disconnect. The list should refresh without waiting for another event, and only replies after the new baseline should trigger bubbles. On Windows, switch to the foreground and back or mute and unmute while a claim is pending. Neither the pending reply nor earlier queued replies should pop up. After an unconfirmed send, edit the draft, have the server reject the edit, then retry the original text. Check that the original message ID is reused. On both platforms, include an emoji at the end of a long excerpt and verify that later replies still arrive.
+
+For two routine background text updates classified as `digest` before 18:00 on the Runtime host, check that both appear together in Main Chat at 18:00 without a popup. Quiet hours postpone delivery. Direct replies still arrive immediately.
+
+## Verify profile edits
+
+In a test account with a learned preference, open the user profile in the desktop archive. Type a manual note, then edit a preference and save it. The note stays in the editor until you save or cancel it separately. Open a preference to see its source and confirm deletion.
+
+The user profile response includes `profileEntries` when the Runtime can match the generated section of `USER.md` to stored memories. Use the entry ID and the latest record revision for edits. If the section is out of sync, reload before editing.
 
 ## Desktop analytics
 

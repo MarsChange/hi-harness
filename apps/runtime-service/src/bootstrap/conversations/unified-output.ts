@@ -18,7 +18,7 @@ import type { ConfiguredRuntimeHost } from '@hi-harness/runtime';
 import type { SchedulerService } from '@hi-harness/scheduler';
 import { artifactItems } from '../artifacts.js';
 
-const reviewPromptVersion = '1.5.0';
+const reviewPromptVersion = '1.6.0';
 const verdict = z.object({
   decision: z.enum(['inapp', 'digest', 'now', 'suppress']),
   reason: z.string().min(1).max(240),
@@ -44,6 +44,7 @@ export function createUnifiedOutput(options: {
   ) => Promise<import('@hi-harness/contracts').OutputChannel[]>;
   reviewModelPriority?: readonly string[];
   models?: ReturnType<typeof import('@hi-harness/runtime').createRuntimeModelSettings>;
+  now?: () => Date;
 }) {
   const { storage, conversations, runtimes } = options;
   const priority = [...(options.reviewModelPriority ?? []), 'deepseek-flash', 'gpt-6-luna'];
@@ -164,7 +165,19 @@ export function createUnifiedOutput(options: {
     return { read, eventAt: candidates[0]!.timestamp };
   }
   const outputs = createOutputService({
+    digest: {
+      main: async (context) => (await conversations.main(context)).conversationId,
+      append: (context, conversationId, messageKey, text, beforeCommit) =>
+        conversations.appendExternalMessage(context, {
+          beforeCommit,
+          conversationId,
+          messageKey,
+          text,
+          sourceRef: `output-digest:${messageKey}`,
+        }),
+    },
     ...(options.onOutputGate && { onOutputGate: options.onOutputGate }),
+    ...(options.now && { now: options.now }),
     async reviewModels(context) {
       return catalog(context, (await conversations.main(context)).runtimeProfileId);
     },
@@ -215,6 +228,7 @@ export function createUnifiedOutput(options: {
         ]);
       }
       let obligationKey: string | undefined;
+      let taskWorker: 'human' | 'agent' | undefined;
       let evidence: JsonValue = { trigger: (origin.trigger as unknown as JsonValue) ?? null };
       if (input.itemRef) {
         const item = input.itemRef;
@@ -230,6 +244,7 @@ export function createUnifiedOutput(options: {
             return { direct, valid: false, reason: 'item_not_found', evidence: null };
           if (!direct && task.state === 'closed')
             return { direct, valid: false, reason: 'task_resolved', evidence: null };
+          taskWorker = task.worker;
           goalId = task.goalId ?? goalId;
           if (
             input.reason === 'task_followup' ||
@@ -282,6 +297,7 @@ export function createUnifiedOutput(options: {
         ...(goalId ? { goalId } : {}),
         ...(deadline ? { deadline } : {}),
         ...(obligationKey ? { obligationKey } : {}),
+        ...(taskWorker ? { taskWorker } : {}),
       };
     },
     messages: (context, query) => conversations.outputMessages(context, query),
@@ -362,11 +378,23 @@ export function createUnifiedOutput(options: {
       signal.throwIfAborted();
       return JSON.stringify(await source.read()) === JSON.stringify(evidence);
     },
-    async answeredMention(context, input, origin, signal) {
+    async answeredMention(context, input, origin, signal, explicitOnly) {
       const source = await replySource(context, input, origin, signal);
       if (!source) return null;
       const evidence = await source.read();
       if (!evidence?.subsequent.some((m) => m.self)) return null;
+      if (explicitOnly) {
+        // A scheduled digest may use explicit channel reply metadata, never a second inference.
+        const reply = evidence.subsequent.find(
+          (m) =>
+            m.self &&
+            m.replyTo === evidence.question.id &&
+            (!evidence.eligibleReplyIds || evidence.eligibleReplyIds.includes(m.id)),
+        );
+        if (!reply) return null;
+        signal.throwIfAborted();
+        return JSON.stringify(await source.read()) === JSON.stringify(evidence) ? reply.id : null;
+      }
       const reviewer = await selectReviewer(context);
       const prompt = await createPromptService().render({
         id: 'output.mention-recheck',
@@ -548,6 +576,7 @@ export function createUnifiedOutput(options: {
             messageKey: call.deliveryId,
             text: content.text,
             sourceRef: `speak:${call.origin.conversationId}:${call.origin.runId}`,
+            ...(input.evidenceRefs?.length ? { evidenceRefs: input.evidenceRefs } : {}),
           });
           await options.onMessageWritten?.(
             context,

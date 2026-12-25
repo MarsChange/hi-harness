@@ -540,6 +540,11 @@ test('Main-created schedules use their goal target for display, notification and
     groupForDisplay: true,
   });
   assert.ok(list.items.some((p) => p.scheduleId === plan.scheduleId));
+  const tools = await f.schedules(goal.goalId);
+  assert.deepEqual(
+    tools.items.map((p) => p.scheduleId).sort(),
+    list.items.map((p) => p.scheduleId).sort(),
+  );
   const plannedAt = new Date().toISOString();
   await createScheduledConversationRouting(f.storage, f.conversations).dispatch(context, {
     ...saved,

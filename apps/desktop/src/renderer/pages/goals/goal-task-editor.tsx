@@ -55,11 +55,13 @@ export function TaskEditor({
 }
 /** Each criteria edit uses the existing one-operation, revision-bound list contract. */
 export function TaskConditions({
+  readOnly,
   task,
   actions,
   onSaved,
 }: {
   task: Task;
+  readOnly: boolean;
   actions: TaskActions;
   onSaved(result: TaskSaveResult): void;
 }) {
@@ -93,7 +95,7 @@ export function TaskConditions({
               <button
                 type="button"
                 className="goal-criterion"
-                disabled={!!edit}
+                disabled={readOnly || !!edit}
                 onClick={() => {
                   setEdit({ number: i + 1, text, task });
                   setError('');
@@ -101,7 +103,7 @@ export function TaskConditions({
                 }}
               >
                 {text}
-                <span>{t('desktop.action.edit')}</span>
+                {!readOnly && <span>{t('desktop.action.edit')}</span>}
               </button>
             </li>
           ))}
@@ -109,7 +111,7 @@ export function TaskConditions({
       ) : (
         <p>{t('desktop.task.unset')}</p>
       )}
-      {!edit && (
+      {!readOnly && !edit && (
         <button
           type="button"
           className="account-link"
@@ -122,7 +124,7 @@ export function TaskConditions({
           {t('desktop.task.addCriterion')}
         </button>
       )}
-      {edit && (
+      {!readOnly && edit && (
         <form
           className="goal-task-editor"
           onSubmit={(e) => {

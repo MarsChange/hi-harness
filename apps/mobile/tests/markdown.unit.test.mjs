@@ -41,6 +41,38 @@ test('streamed code remains literal and complete Markdown blocks can be reused',
   assert.equal(sameBlock(after[2], before[0]), false);
 });
 
+test('bold text preserves inline code and the text on both sides', () => {
+  assert.deepEqual(tokenizeInline('更新：**改用 `orca agent send/wait/read`，操作完成。**'), [
+    { kind: 'text', value: '更新：' },
+    {
+      kind: 'bold',
+      children: [
+        { kind: 'text', value: '改用 ' },
+        { kind: 'code', value: 'orca agent send/wait/read' },
+        { kind: 'text', value: '，操作完成。' },
+      ],
+    },
+  ]);
+});
+
+test('a link inside bold text keeps its destination and leaves adjacent code outside', () => {
+  const url = 'https://github.com/hi-harness/hi-harness/pull/586';
+  assert.deepEqual(
+    tokenizeInline('**PR 已提交：[查看 #586](' + url + ')**。目标 `release-1.3.0`'),
+    [
+      {
+        kind: 'bold',
+        children: [
+          { kind: 'text', value: 'PR 已提交：' },
+          { kind: 'link', label: [{ kind: 'text', value: '查看 #586' }], url },
+        ],
+      },
+      { kind: 'text', value: '。目标 ' },
+      { kind: 'code', value: 'release-1.3.0' },
+    ],
+  );
+});
+
 test('host file references preserve names, Unicode, spaces and source lines without opening arbitrary URLs', () => {
   const parse = (text) => tokenizeInline(text)[0];
   assert.deepEqual(parse('[Note](/Users/demo/A%20B/报告(2).md#L42)'), {

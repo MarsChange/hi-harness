@@ -130,7 +130,7 @@ export function WorkspaceTaskSheet({
     else if (!task) onBack();
   }
   useEffect(() => {
-    form.current?.closest('.goal-task-panel')?.scrollTo(0, 0);
+    form.current?.closest('.goal-side')?.scrollTo(0, 0);
   }, [id]);
   async function submit(remove = false) {
     if (busy || disabled || error || (!remove && !valid)) return;
@@ -185,6 +185,7 @@ export function WorkspaceTaskSheet({
           {task && (
             <button
               type="button"
+              form={formId}
               className="sheet-delete"
               disabled={busy || !!error}
               onClick={() => (confirm === 'delete' ? void submit(true) : setConfirm('delete'))}
@@ -192,7 +193,7 @@ export function WorkspaceTaskSheet({
               {t(confirm === 'delete' ? 'desktop.task.confirmDelete' : 'desktop.action.delete')}
             </button>
           )}
-          <button type="button" disabled={busy} onClick={cancel}>
+          <button type="button" form={formId} disabled={busy} onClick={cancel}>
             {t('desktop.action.cancel')}
           </button>
           <button type="submit" form={formId} className="sheet-save" disabled={!valid}>
@@ -279,8 +280,8 @@ export function WorkspaceTaskSheet({
             onClick={onBack}
             autoFocus={!!task}
           >
-            <Icon name="back" />
-            <span>{t('desktop.task.list')}</span>
+            <Icon name="close" />
+            <span>{t('desktop.chat.close')}</span>
           </button>
           {index >= 0 && list.length > 1 && (
             <div className="sheet-pager">

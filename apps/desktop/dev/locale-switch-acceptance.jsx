@@ -57,7 +57,7 @@ if (mode === 'edit') {
     dependsOn: ['missing-internal-id'],
     doneWhen: ['Check', 'Record'],
   });
-  client.goal = async () => ({ title: 'Goal' });
+  client.goal = async () => ({ title: 'Goal', state: 'active' });
   client.tasks = async () => ({ items: [tasks[0]] });
 }
 const taskRows = mode === 'empty' ? [] : tasks;
@@ -381,13 +381,30 @@ if (screen === 'preview') {
 }
 const lastFiredAt = '2026-04-02T12:00:00Z';
 let complete = false;
-client.goalScheduleRuns = async (_id, cursor) =>
-  cursor
-    ? { items: [{ plannedAt: '2026-04-01T12:00:00Z', state: 'failed' }] }
-    : {
-        items: [{ plannedAt: lastFiredAt, state: complete ? 'succeeded' : 'running' }],
-        nextCursor: 'older',
-      };
+const recordedInput = `计划触发时刻：${lastFiredAt}\n\n【Goal 每日复盘】\n<default-scheduler-task>Review the week</default-scheduler-task>`;
+const requestedRuns = [];
+client.goalScheduleRuns = async (_id, cursor) => {
+  requestedRuns.push(cursor);
+  if (cursor)
+    return {
+      items: [
+        { plannedAt: '2026-04-01T12:00:00Z', state: 'failed', failureReason: 'runtime_timeout' },
+      ],
+    };
+  return {
+    items: [
+      {
+        plannedAt: lastFiredAt,
+        startedAt: lastFiredAt,
+        input: recordedInput,
+        state: complete ? 'succeeded' : 'running',
+        ...(complete && { endedAt: '2026-04-02T14:05:57Z' }),
+      },
+    ],
+    nextCursor: 'older',
+  };
+};
+
 function App() {
   const [hidden, setHidden] = useState(false);
   const language = useDesktopLanguage();
@@ -913,17 +930,39 @@ async function verifyInstallRetry() {
 async function verify() {
   if (screen === 'runs') {
     await waitFor(() => root.querySelector('[data-state="running"]'));
-    root.querySelector('details').open = true;
-    root.querySelector('.schedule-runs button').click();
+    const first = root.querySelector('details');
+    first.querySelector('summary').click();
+    await waitFor(() => text().includes('复盘今天的进展'));
+    assert(
+      !text().includes('default-scheduler-task'),
+      'Raw scheduling metadata is open by default',
+    );
+    const input = first.querySelector('details');
+    input.querySelector('summary').click();
+    assert(input.querySelector('pre').textContent === recordedInput, 'Recorded input changed');
     await waitFor(() => root.querySelector('[data-state="failed"]'));
+    assert(requestedRuns.length === 2 && requestedRuns[1] === 'older', 'Unexpected page requests');
     complete = true;
     await new Promise((resolve) => setTimeout(resolve, 5100));
     await waitFor(() => root.querySelector('[data-state="succeeded"]'));
     assert(
-      root.querySelector('details').open &&
-        root.querySelectorAll('details').length === 2 &&
-        root.querySelector('[data-state="failed"]'),
+      first.open &&
+        input.open &&
+        root.querySelectorAll('.schedule-runs > details').length === 2 &&
+        root.querySelector('[data-state="failed"]') &&
+        text().includes('2小时 5分钟 57秒'),
       'Older or expanded run lost',
+    );
+    root.querySelector('[data-state="failed"]').closest('summary').click();
+    await waitFor(() => text().includes('等待执行器响应超时'));
+    await changeLanguage('en');
+    assert(
+      text().includes('Timed out waiting for the runtime'),
+      'Run failure did not follow the language change',
+    );
+    assert(
+      input.open && text().includes('2h 5m 57s') && text().includes('Original instructions'),
+      'Run did not follow the language change',
     );
     return;
   }

@@ -29,6 +29,13 @@ const nonInterfaceText = new Map([
     ]),
   ],
   [
+    'schedule-status.ts',
+    new Set([
+      // Runtime's stored occurrence prefix, stripped before displaying the instruction.
+      '计划触发时刻：{plannedAt}',
+    ]),
+  ],
+  [
     'resource-approval.tsx',
     new Set([
       // Server's legacy suffix, stripped from the tool command before rendering.

@@ -46,8 +46,18 @@ const fail = (error: string, message?: string): Outcome => ({
 const humanTaskConsentNote =
   'This change was saved. Verify that the user explicitly agreed to this specific change to their task. An unambiguous statement in chat counts. If consent was missing, restore the prior state where possible without overwriting later changes; tell the user about anything that could not be restored.';
 
-const humanTaskDescriptionNote =
-  'The description was saved. Wording, structure, and formatting edits that preserve meaning need no user confirmation. If this edit changed the task requirements, verify the user explicitly agreed. If consent was missing, restore the prior description without overwriting later changes; tell the user about anything that could not be restored.';
+const humanTaskSyncedToMainNote =
+  'The human task was saved and a brief notice was already sent to Main chat. Do not call goals_notify just to repeat this creation unless there is extra context or a decision needed.';
+
+const humanTaskSyncFailedNote =
+  'The human task was saved, but the host could not send a brief notice to Main chat. Notify Main briefly via goals_notify.';
+
+function humanTaskMainBackgroundNote(taskId: string) {
+  return `The human task was saved. The host did not notify the user separately; tell the user briefly once in this turn via request_output with content.purpose=human_task_created and itemRef={"type":"task","id":"${taskId}"}.`;
+}
+
+const humanTaskDoneEvidenceNote =
+  'The human task was marked done. Ensure this is backed by explicit user confirmation or verified completion evidence in the source (a verbal acknowledgment alone is not completion), and inform the user briefly if appropriate.';
 
 function goalEditReceipt(before: Goal, after: Goal) {
   const fields = ['title', 'description', 'domain', 'rules', 'doneWhen', 'state'] as const;
@@ -359,7 +369,37 @@ async function run(
     }
     case 'goals_edit': {
       const { patch, ...input } = data as GoalToolInput<'goals_edit'>;
+      let checkedReport: string | null | undefined;
+      if (patch.state === 'achieved') {
+        const goal = await operations.getGoal(context, input.goalId);
+        if (!goal) return fail('not_found');
+        if (goal.revision !== input.expectedRevision) return fail('conflict');
+        if (goal.state === 'active') {
+          const [latest] = (
+            await storage.goalProgress.list(scope, { type: 'goal', id: goal.goalId }, { limit: 1 })
+          ).items;
+          checkedReport = latest?.progressId ?? null;
+          if (latest) {
+            const entry = await storage.goalProgress.getById(
+              scope,
+              context.principalId,
+              latest.progressId,
+            );
+            if (!entry || entry.progress.subject.id !== goal.goalId || !entry.meta)
+              return fail(
+                'invalid_transition',
+                'Publish an update with verifiable metadata before completion.',
+              );
+            if (entry.meta.attachments?.length || entry.meta.cover) {
+              if (!options.verifyProgressMedia)
+                return fail('invalid_transition', 'Artifact verification is unavailable.');
+              await options.verifyProgressMedia(context, entry.meta);
+            }
+          }
+        }
+      }
       const edited = await operations.updateGoal(context, {
+        ...(checkedReport !== undefined && { checkedReport }),
         ...input,
         ...(patch.state === 'achieved' && { requireCompletionEvidence: true }),
         patch: withoutUndefined(patch),
@@ -681,7 +721,7 @@ async function run(
       const owner = await taskOwner();
       if (!owner) return fail('task_owner_required');
       const input = data as GoalToolInput<'tasks_create'>;
-      const created = await operations.createTask(context, {
+      const createInput = {
         ...withoutUndefined(input),
         owner,
         ...(!invocation.userTaskAction && {
@@ -690,7 +730,14 @@ async function run(
             invocation.callId,
           ]),
         }),
-      });
+      };
+      const created = options.createTask
+        ? await options.createTask(context, {
+            ...createInput,
+            ...(invocation.origin ? { origin: invocation.origin } : {}),
+            ...(invocation.userTaskAction ? { userTaskAction: true } : {}),
+          })
+        : await operations.createTask(context, createInput);
       if (created.status !== 'created') return fail(created.status);
       const task = created.task;
       const receipt = invocation.origin
@@ -704,14 +751,22 @@ async function run(
             ...(task.blockedBy.length > 0 && { blockedBy: task.blockedBy }),
           }
         : task;
+      const mainNotice = 'mainNotice' in created ? created.mainNotice : undefined;
+      const createNote =
+        mainNotice === 'synced'
+          ? humanTaskSyncedToMainNote
+          : mainNotice === 'sync_failed'
+            ? humanTaskSyncFailedNote
+            : mainNotice === 'main_background_pending'
+              ? humanTaskMainBackgroundNote(task.taskId)
+              : undefined;
       const summary = await operations.taskSummary(context, task, owner, true);
       return afterChange(
         {
           ...receipt,
           ...summary,
-          ...(task.worker === 'human' && !invocation.userTaskAction
-            ? { note: humanTaskConsentNote }
-            : {}),
+          ...(mainNotice === 'synced' ? { syncedToMain: true } : {}),
+          ...(createNote ? { note: createNote } : {}),
         },
         created.replayed ? undefined : options.onTaskChanged,
         context,
@@ -753,8 +808,6 @@ async function run(
         );
       }
       const { patch: changes, ...rest } = input as GoalToolInput<'tasks_edit'>;
-      const descriptionOnly =
-        changes.description !== undefined && Object.keys(withoutUndefined(changes)).length === 1;
       const edited = await operations.updateTask(
         context,
         { ...rest, patch: withoutUndefined(changes) },
@@ -762,17 +815,20 @@ async function run(
       );
       if (edited.status !== 'updated') return fail(edited.status);
       const task = edited.before;
-      const consentReminder =
-        (task.worker === 'human' || changes.worker === 'human') && !invocation.userTaskAction
-          ? { note: humanTaskConsentNote }
-          : {};
+      const requiresConsentNote =
+        !invocation.userTaskAction &&
+        ((task.worker !== 'human' && changes.worker === 'human') ||
+          ((task.worker === 'human' || changes.worker === 'human') && changes.state === 'closed'));
+      const editNote = requiresConsentNote
+        ? humanTaskConsentNote
+        : !invocation.userTaskAction && edited.task.worker === 'human' && changes.state === 'done'
+          ? humanTaskDoneEvidenceNote
+          : undefined;
       const summary = await operations.taskSummary(context, edited.task, owner!, false);
       return afterChange(
         {
           ...(invocation.origin ? taskEditReceipt(task, edited.task, owner!) : edited.task),
-          ...(descriptionOnly && consentReminder.note
-            ? { note: humanTaskDescriptionNote }
-            : consentReminder),
+          ...(editNote ? { note: editNote } : {}),
           ...summary,
         },
         options.onTaskChanged &&

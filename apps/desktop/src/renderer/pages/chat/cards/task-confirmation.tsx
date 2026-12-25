@@ -11,6 +11,7 @@ import { MessageMarkdown } from '../messages/message-markdown.js';
 
 export interface ReplyState {
   feedback: string;
+  revising?: boolean;
   busy?: boolean;
   attempt?: TaskConfirmationReply;
   error?: { dismissed?: boolean };
@@ -23,6 +24,8 @@ export function TaskConfirmationPanel({
   draft,
   summaryShown,
   actionsInDetail,
+  readOnly,
+  onRequestRevision,
   source,
   onExpired,
   footer,
@@ -33,6 +36,8 @@ export function TaskConfirmationPanel({
   draft?: { state: ReplyState; change(next: ReplyState): void };
   summaryShown?: boolean;
   actionsInDetail?: boolean;
+  readOnly?: boolean;
+  onRequestRevision?: ((button: HTMLButtonElement) => void) | undefined;
   source?: ReactNode;
   onExpired?(): void;
   footer?: HTMLElement | null;
@@ -40,17 +45,20 @@ export function TaskConfirmationPanel({
   onResolved(key: 'desktop.task.replySaved'): void;
 }) {
   const [local, setLocal] = useState<ReplyState>({ feedback: '' });
-  const { feedback, busy, attempt, error, resolved } = draft?.state ?? local;
+  const state = draft?.state ?? local;
+  const { feedback, busy, attempt, error, resolved } = state;
   const change = draft?.change ?? setLocal;
   const submitting = useRef(false);
   const request = task.confirmation;
   const trigger = useRef<HTMLButtonElement>(null);
-  const [expanded, setExpanded] = useState(() => !summaryShown && !!feedback);
-  const revising = expanded && !request?.inputPrompt;
+  const revising = !!state.revising && !request?.inputPrompt;
+  function setExpanded(open: boolean) {
+    if (!busy && !attempt) change({ ...state, revising: open });
+  }
   const needsAnswer = !!request?.inputPrompt && !feedback.trim();
   if (task.state !== 'awaiting_confirmation' || !request || resolved) return null;
   async function respond(decision: TaskConfirmationReply['decision']) {
-    if (busy || submitting.current || !request) return;
+    if (readOnly || busy || submitting.current || !request) return;
     if ((request.inputPrompt || decision === 'revise') && !feedback.trim()) return;
     submitting.current = true;
     const reply = attempt ?? {
@@ -59,7 +67,7 @@ export function TaskConfirmationPanel({
       decision,
       feedback: decision === 'revise' || request.inputPrompt ? feedback.trim() : '',
     };
-    change({ feedback, attempt: reply, busy: true });
+    change({ ...state, attempt: reply, busy: true });
     try {
       await client.confirmTask(task.taskId, reply);
       change({ feedback: '', resolved: true });
@@ -82,7 +90,6 @@ export function TaskConfirmationPanel({
   function cancelRevision() {
     if (busy || attempt) return;
     change({ feedback: '' });
-    setExpanded(false);
     if (!summaryShown) requestAnimationFrame(() => trigger.current?.focus());
   }
   const field = (
@@ -97,7 +104,7 @@ export function TaskConfirmationPanel({
       required={!!request.inputPrompt || revising}
       value={feedback}
       disabled={busy || !!attempt}
-      onChange={(event) => change({ feedback: event.target.value })}
+      onChange={(event) => change({ ...state, feedback: event.target.value })}
     />
   );
   const label = t('desktop.task.requestChanges');
@@ -160,18 +167,38 @@ export function TaskConfirmationPanel({
       <div className="detail-actions item-actions">
         {retry || (
           <>
-            {popover && !request.inputPrompt ? (
+            {onRequestRevision && !request.inputPrompt ? (
+              <button
+                type="button"
+                className="pill"
+                disabled={busy}
+                onClick={(event) => {
+                  setExpanded(true);
+                  onRequestRevision(event.currentTarget);
+                }}
+              >
+                {label}
+              </button>
+            ) : popover && !request.inputPrompt ? (
               <Popover.Root open={revising} onOpenChange={setExpanded}>
                 <Popover.Trigger asChild>
                   <button type="button" className="pill" disabled={busy}>
                     {label}
                   </button>
                 </Popover.Trigger>
-                <Popover.Portal>
+                <Popover.Portal container={footer?.closest('dialog') ?? null}>
                   <Popover.Content
                     className="task-revision-popover"
                     aria-label={label}
                     align="end"
+                    side={footer?.closest('.goal-side') ? 'left' : 'bottom'}
+                    onInteractOutside={(event) => {
+                      if (
+                        event.target instanceof Element &&
+                        event.target.closest('.item-detail-scroll, .goal-side .item-readonly')
+                      )
+                        event.preventDefault();
+                    }}
                     sideOffset={6}
                     collisionPadding={12}
                     onClick={(event) => event.stopPropagation()}
@@ -208,7 +235,14 @@ export function TaskConfirmationPanel({
       </div>
     );
   return (
-    <section className="task-confirmation" aria-label={t('desktop.task.awaiting')}>
+    <section
+      className="task-confirmation"
+      data-reveal-on-hover={
+        (summaryShown && !request.inputPrompt && !revising && !feedback && !busy && !attempt) ||
+        undefined
+      }
+      aria-label={t('desktop.task.awaiting')}
+    >
       {!summaryShown && (
         <>
           <h3>{request.question}</h3>
@@ -219,8 +253,8 @@ export function TaskConfirmationPanel({
       <MessageMarkdown text={request.recommendation} />
       <h4>{t('desktop.task.afterConfirm')}</h4>
       <MessageMarkdown text={request.nextAction} />
-      {!footer && !actionsInDetail && answer}
-      {!actionsInDetail && error && !error.dismissed && (
+      {!readOnly && !footer && !actionsInDetail && answer}
+      {!readOnly && !actionsInDetail && error && !error.dismissed && (
         <FeedbackToast
           event={error}
           tone="danger"
@@ -232,9 +266,9 @@ export function TaskConfirmationPanel({
       {source ? (
         <footer>
           {source}
-          {!actionsInDetail && actions}
+          {!readOnly && !actionsInDetail && actions}
         </footer>
-      ) : footer ? (
+      ) : readOnly || actionsInDetail ? null : footer ? (
         createPortal(
           <>
             {answer}

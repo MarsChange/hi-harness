@@ -1,7 +1,12 @@
 import { scheduleForm, scheduleRule } from './schedule-form.js';
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { defaultScheduleLabel, scheduleDisplayState } from './schedule-status.js';
+import {
+  defaultScheduleLabel,
+  runInstruction,
+  scheduleRunDuration,
+  scheduleDisplayState,
+} from './schedule-status.js';
 
 test('a completed one-time reminder needs a receipt for that occurrence', () => {
   const once = {
@@ -108,4 +113,21 @@ test('monthly selections, a daylight-saving gap and a custom rule survive switch
     undefined,
   );
   assert.equal(scheduleRule(plan, { ...original, frequency: 'monthly', dates: [] }), undefined);
+});
+
+test('execution previews remove only the matching platform trigger', () => {
+  const time = '2026-12-23T12:00:00.000Z';
+  const input = `计划触发时刻：${time}\n\nReview the week`;
+  assert.equal(runInstruction(input, time), 'Review the week');
+  assert.equal(runInstruction(input, '2026-12-20T12:00:00.000Z'), input);
+  assert.equal(runInstruction('Review the week', time), 'Review the week');
+});
+
+test('execution durations show meaningful units and retain fractional seconds', () => {
+  assert.equal(scheduleRunDuration(7557000, 'zh-CN'), '2小时 5分钟 57秒');
+  assert.equal(scheduleRunDuration(59999, 'en'), '1m');
+  assert.equal(scheduleRunDuration(710, 'en'), '0.7s');
+  assert.equal(scheduleRunDuration(0, 'en'), '0s');
+  assert.equal(scheduleRunDuration(-1, 'en'), undefined);
+  assert.equal(scheduleRunDuration(NaN, 'en'), undefined);
 });

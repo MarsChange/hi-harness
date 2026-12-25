@@ -30,3 +30,31 @@ export function defaultScheduleLabel(instruction: string) {
       return 'settings.schedules.checkEvents';
   }
 }
+
+// Only remove the scheduler envelope for this occurrence. The recorded input stays intact.
+export function runInstruction(input: string, plannedAt: string) {
+  const prefix = `计划触发时刻：${plannedAt}\n\n`;
+  return input.startsWith(prefix) ? input.slice(prefix.length) : input;
+}
+
+export function scheduleRunDuration(milliseconds: number, locale: string) {
+  if (!Number.isFinite(milliseconds) || milliseconds < 0) return;
+  const seconds = Math.round(milliseconds / 100) / 10;
+  const unit = (value: number, unit: string) =>
+    new Intl.NumberFormat(locale, {
+      style: 'unit',
+      unit,
+      unitDisplay: 'narrow',
+      maximumFractionDigits: 1,
+    }).format(value);
+  const hours = Math.floor(seconds / 3600);
+  const minutes = Math.floor((seconds % 3600) / 60);
+  const remainder = seconds % 60;
+  return [
+    hours && unit(hours, 'hour'),
+    minutes && unit(minutes, 'minute'),
+    (remainder || !seconds) && unit(remainder, 'second'),
+  ]
+    .filter(Boolean)
+    .join(' ');
+}

@@ -102,6 +102,33 @@ struct DesktopLocation {
         return validEncodedSkillName(String(segments[0]))
     }
 
+    // Match the SDK's unread page and its single optional history cursor in wire order.
+    static func allowsPagedChat(verb: String, path: String) -> Bool {
+        // A UTF-16 code unit can need three percent-encoded UTF-8 bytes.
+        let maxCursorLength = 4096
+        guard verb == "GET", path.utf8.count <= 300 + 9 * maxCursorLength,
+              path.range(of: #"\A/v1/chat/conversations/[A-Za-z0-9_-]{1,200}\?limit=200&"#, options: .regularExpression) != nil else { return false }
+        let fields = path.split(separator: "&", maxSplits: 2, omittingEmptySubsequences: false)
+        if fields.count == 2 { return fields[1] == "paged=1" }
+        guard fields.count == 3 else { return false }
+        func validCursor(_ field: Substring, prefix: String, limit: Int) -> Bool {
+            guard field.hasPrefix(prefix) else { return false }
+            let encoded = String(field.dropFirst(prefix.count))
+            guard encoded.range(of: #"\A[A-Za-z0-9*_.+%-]+\z"#, options: .regularExpression) != nil,
+                  let value = encoded.removingPercentEncoding else { return false }
+            return value.utf16.count <= limit
+        }
+        if fields[1] == "paged=1" {
+            return validCursor(fields[2], prefix: "nativeCursor=", limit: maxCursorLength)
+        }
+        guard fields[2] == "paged=1" else { return false }
+        if fields[1].range(of: #"\AbeforeSeq=[1-9][0-9]{0,15}\z"#, options: .regularExpression) != nil,
+           let sequence = UInt64(fields[1].dropFirst("beforeSeq=".count)) {
+            return sequence <= 9_007_199_254_740_991 // Number.MAX_SAFE_INTEGER in the Gateway
+        }
+        return validCursor(fields[1], prefix: "beforeMessageId=", limit: 1024)
+    }
+
     static func allowsChatImage(verb: String, path: String) -> Bool {
         guard verb == "GET", path.utf8.count <= 4096 else { return false }
         if path.hasPrefix("/v1/chat/attachments/") {

@@ -1,3 +1,4 @@
+import { canEditGoal } from './task-status.js';
 import { FeedbackToast } from '../../ui/result-toast.js';
 import { desktopAgentName, t } from '../../i18n/locale.js';
 import { GoalRuleFields, type RuleRow } from './goal-rule-fields.js';
@@ -51,7 +52,7 @@ export function GoalActions({
   const actionsId = useId();
   const actions = useRef<HTMLDivElement>(null);
   const trigger = useRef<HTMLButtonElement>(null);
-  const canEdit = goal.state === 'active' || goal.state === 'paused';
+  const canEdit = canEditGoal(goal.state);
   const inDetail = Boolean(onManage || onHistory);
   const wasReadingHistory = useRef(false);
   useLayoutEffect(() => {
@@ -138,9 +139,11 @@ export function GoalActions({
         )}
         {canEdit && (
           <>
-            <button type="button" onClick={() => runAction(onEdit)}>
-              {t('desktop.goal.edit')}
-            </button>
+            {!inDetail && (
+              <button type="button" onClick={() => runAction(onEdit)}>
+                {t('desktop.goal.edit')}
+              </button>
+            )}
             <button type="button" disabled={busy} onClick={() => runAction(onToggle)}>
               {goal.state === 'paused' ? t('desktop.goal.resume') : t('desktop.goal.pause')}
             </button>
@@ -181,7 +184,7 @@ export function GoalDetailFrame({
           !(event.target instanceof HTMLElement) ||
           !event.currentTarget.contains(event.target) ||
           event.target.closest(
-            'input,textarea,[contenteditable=true],[role=dialog],[role=menu],[aria-expanded=true]',
+            'input,textarea,[contenteditable=true],dialog,[role=dialog],[role=menu],[aria-expanded=true]',
           )
         )
           return;

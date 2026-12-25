@@ -6,6 +6,18 @@ import WebKit
 struct BridgeError: Error { let code: String }
 @main struct AttachmentChecks {
     @MainActor static func main() async throws {
+        let page = "/v1/chat/conversations/c-1?limit=200"
+        for query in ["&paged=1", "&beforeSeq=201&paged=1", "&beforeMessageId=native%3A1%2Fabc&paged=1", "&paged=1&nativeCursor=abc%2B%3D"] {
+            precondition(DesktopLocation.allowsPagedChat(verb: "GET", path: page + query))
+            precondition(!DesktopLocation.allowsPagedChat(verb: "POST", path: page + query))
+        }
+        for path in ["/v1/chat/conversations/c-1?limit=201&paged=1", "/v1/chat/conversations/c-1/messages?limit=200&paged=1"] {
+            precondition(!DesktopLocation.allowsPagedChat(verb: "GET", path: path))
+        }
+        for query in ["&paged=0", "&paged=1&paged=1", "&beforeSeq=0&paged=1", "&beforeSeq=1&paged=1&nativeCursor=a",
+                      "&beforeMessageId=&paged=1", "&paged=1&nativeCursor=%ZZ", "&paged=1&nativeCursor=a#b", "&paged=1&nativeCursor=" + String(repeating: "a", count: 4097)] {
+            precondition(!DesktopLocation.allowsPagedChat(verb: "GET", path: page + query))
+        }
         let resource = "/v1/chat/conversations/c-1/messages/native%3A1%2Fabc%20%28%E5%9B%BE%29/inline-images/0"
         precondition(DesktopLocation.allowsChatImage(verb: "GET", path: resource))
         precondition(!DesktopLocation.allowsChatImage(verb: "POST", path: resource))

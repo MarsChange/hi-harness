@@ -1,6 +1,6 @@
 import { scheduleForm } from './schedule-form.js';
 import { scheduleZone, timing, frequency } from './schedule-calendar.js';
-import { ScheduleEditor } from './schedule-editor.js';
+import { ScheduleEditor, type ScheduleDrafts } from './schedule-editor.js';
 import { FeedbackToast } from '../../ui/result-toast.js';
 import { ScrollLoader } from '../../ui/scroll-loader.js';
 import { OverlayPresence } from '../../ui/overlay-presence.js';
@@ -8,7 +8,7 @@ import { BackgroundBudgetNotice } from '../models/background-budget.js';
 import { desktopLanguage, t } from '../../i18n/locale.js';
 import { LoadingLabel } from '../../ui/loading.js';
 import { UiEmptyState } from '../../ui/ui-empty-state.js';
-import { useEffect, useRef, useState } from 'react';
+import { type ReactNode, useEffect, useRef, useState } from 'react';
 import { Tabs } from '@heroui/react/tabs';
 import type { Schedule } from '@hi-harness/contracts';
 import { client } from '../../host/chat-client.js';
@@ -69,10 +69,12 @@ function workspaceTiming(schedule: Schedule) {
 
 function ScheduleItem({
   workspace,
+  selected,
   schedule,
   onOpen,
 }: {
   workspace?: boolean;
+  selected?: boolean;
   schedule: Schedule;
   onOpen(scheduleId: string, button: HTMLButtonElement): void;
 }) {
@@ -93,6 +95,7 @@ function ScheduleItem({
       <button
         className="tab-card"
         type="button"
+        aria-current={selected || undefined}
         aria-haspopup={workspace ? undefined : 'dialog'}
         onClick={(event) => onOpen(schedule.scheduleId, event.currentTarget)}
       >
@@ -156,19 +159,27 @@ function ScheduleInstruction({ text }: { text: string }) {
 }
 
 function ScheduleDetails({
+  drafts,
+  readOnly,
   active,
   inline,
   schedule,
   onClose,
   onUpdate,
 }: {
+  drafts: ScheduleDrafts | undefined;
   active: boolean;
+  readOnly: boolean;
   inline: boolean;
   schedule: Schedule;
   onClose(): void;
   onUpdate(schedule: Schedule): void;
 }) {
-  const [editing, setEditing] = useState<Schedule>();
+  const [editing, setEditing] = useState(() => drafts?.get(schedule.scheduleId)?.schedule);
+  function stopEditing() {
+    drafts?.delete(schedule.scheduleId);
+    setEditing(undefined);
+  }
   const [notice, setNotice] = useState<{ warning: boolean }>();
   const pause =
     schedule.backgroundPause ??
@@ -179,7 +190,8 @@ function ScheduleDetails({
   const hasGoal = schedule.target
     ? schedule.target.type === 'goal_session'
     : !!schedule.source.goalId;
-  const canEdit = hasGoal && (schedule.state === 'active' || schedule.state === 'paused');
+  const canEdit =
+    !readOnly && hasGoal && (schedule.state === 'active' || schedule.state === 'paused');
   function startEditing() {
     setEditing(schedule);
     setNotice(undefined);
@@ -231,13 +243,14 @@ function ScheduleDetails({
           )}
         </FeedbackToast>
       )}
-      {editing ? (
+      {editing && canEdit ? (
         <ScheduleEditor
+          drafts={drafts}
           inline={inline}
           schedule={editing}
-          onCancel={() => setEditing(undefined)}
+          onCancel={stopEditing}
           onSaved={(next, warning) => {
-            setEditing(undefined);
+            stopEditing();
             setNotice({ warning });
             onUpdate(next);
           }}
@@ -324,16 +337,34 @@ function ScheduleDetails({
       </Drawer>
     );
   return (
-    <section className="workspace-schedule" aria-label={t('settings.schedules.scheduleDetails')}>
+    <section
+      className="workspace-schedule"
+      aria-label={t('settings.schedules.scheduleDetails')}
+      onKeyDown={(event) => {
+        if (
+          event.key !== 'Escape' ||
+          event.defaultPrevented ||
+          event.nativeEvent.isComposing ||
+          document.querySelector(
+            'dialog[open], [role="listbox"], [data-slot="popover"][data-open="true"]',
+          )
+        )
+          return;
+        event.stopPropagation();
+        event.preventDefault();
+        if (editing) stopEditing();
+        else onClose();
+      }}
+    >
       <header className="sheet-nav">
         <button
           type="button"
           autoFocus
           className="workspace-return"
-          onClick={editing ? () => setEditing(undefined) : onClose}
+          onClick={editing ? stopEditing : onClose}
         >
-          <Icon name="back" />
-          {t(editing ? 'settings.schedules.scheduleDetails' : 'desktop.task.list')}
+          <Icon name={editing ? 'back' : 'close'} />
+          {t(editing ? 'settings.schedules.scheduleDetails' : 'desktop.chat.close')}
         </button>
         {!editing && canEdit && (
           <button type="button" className="sheet-actions workspace-return" onClick={startEditing}>
@@ -349,15 +380,19 @@ function ScheduleDetails({
 
 export function SchedulesPanel({
   active = true,
-  goalOnly = false,
+  renderWorkspace,
+  readOnly = false,
   goalId,
   conversationId,
 }: {
   active?: boolean;
-  goalOnly?: boolean;
+  renderWorkspace?: (list: ReactNode, detail: ReactNode) => ReactNode;
+  readOnly?: boolean;
   goalId?: string | undefined;
   conversationId?: string | undefined;
 }) {
+  const goalOnly = !!renderWorkspace;
+  const [drafts] = useState<ScheduleDrafts | undefined>(() => (goalOnly ? new Map() : undefined));
   const [showAll, setShowAll] = useState(false);
   const filterGoalId = showAll ? undefined : goalId;
   const previousScope = useRef(filterGoalId);
@@ -370,14 +405,8 @@ export function SchedulesPanel({
   const [selectedId, setSelectedId] = useState<string>();
   const list = useRef<HTMLDivElement>(null);
   const opener = useRef<HTMLButtonElement | null>(null);
-  const lastScroll = useRef(0);
   function openDetails(scheduleId: string, button: HTMLButtonElement) {
     opener.current = button;
-    const panel = goalOnly && button.closest('[role="tabpanel"]');
-    if (panel) {
-      lastScroll.current = panel.scrollTop;
-      panel.scrollTop = 0;
-    }
     setSelectedId(scheduleId);
   }
   function closeDetails() {
@@ -385,8 +414,6 @@ export function SchedulesPanel({
     setSelectedId(undefined);
     if (goalOnly) {
       requestAnimationFrame(() => {
-        const panel = list.current?.closest('[role="tabpanel"]');
-        if (panel) panel.scrollTop = lastScroll.current;
         (lostOpener ? list.current : opener.current)?.focus({ preventScroll: true });
       });
     } else if (lostOpener) requestAnimationFrame(() => list.current?.focus());
@@ -486,18 +513,20 @@ export function SchedulesPanel({
           <LoadingLabel>{t('settings.schedules.loadingSchedules')}</LoadingLabel>
         </p>
       )}
-      {schedules && !groups.some((group) => group.items.length) && (
-        <UiEmptyState
-          size="sm"
-          media={<Icon name="clock" />}
-          title={
-            filterGoalId
-              ? t('settings.schedules.noPendingSchedulesForThis')
-              : t('settings.schedules.noPendingSchedules')
-          }
-          description={!filterGoalId && t('settings.schedules.tellHhWhatToDo')}
-        />
-      )}
+      {schedules &&
+        !(goalOnly && history.length) &&
+        !groups.some((group) => group.items.length) && (
+          <UiEmptyState
+            size="sm"
+            media={<Icon name="clock" />}
+            title={
+              filterGoalId
+                ? t('settings.schedules.noPendingSchedulesForThis')
+                : t('settings.schedules.noPendingSchedules')
+            }
+            description={!filterGoalId && t('settings.schedules.tellHhWhatToDo')}
+          />
+        )}
       {groups
         .filter((group) => group.items.length)
         .map((group) => (
@@ -506,6 +535,7 @@ export function SchedulesPanel({
             {group.items.map((schedule) => (
               <ScheduleItem
                 workspace={goalOnly}
+                selected={goalOnly && selectedId === schedule.scheduleId}
                 key={schedule.scheduleId}
                 schedule={schedule}
                 onOpen={openDetails}
@@ -523,6 +553,7 @@ export function SchedulesPanel({
           {history.map((schedule) => (
             <ScheduleItem
               workspace={goalOnly}
+              selected={goalOnly && selectedId === schedule.scheduleId}
               key={schedule.scheduleId}
               schedule={schedule}
               onOpen={openDetails}
@@ -539,9 +570,10 @@ export function SchedulesPanel({
       )}
     </>
   );
-  if (goalOnly && !error && schedules?.length === 0) return null;
   const details = selected && (
     <ScheduleDetails
+      drafts={drafts}
+      readOnly={readOnly}
       active={active}
       inline={goalOnly}
       key={selected.scheduleId}
@@ -555,7 +587,7 @@ export function SchedulesPanel({
       }}
     />
   );
-  return (
+  const panel = (
     <div
       ref={list}
       className="schedules-list"
@@ -566,10 +598,7 @@ export function SchedulesPanel({
       }}
     >
       {goalOnly ? (
-        <div className="goal-schedules" hidden={!!selected}>
-          <h3>{t('settings.App.schedules')}</h3>
-          {scheduleContent}
-        </div>
+        <div className="goal-schedules">{scheduleContent}</div>
       ) : (
         <Tabs
           className="hh-underline-tabs"
@@ -596,7 +625,8 @@ export function SchedulesPanel({
           <Tabs.Panel id={scope}>{scheduleContent}</Tabs.Panel>
         </Tabs>
       )}
-      {goalOnly ? details : <OverlayPresence>{details}</OverlayPresence>}
+      {!goalOnly && <OverlayPresence>{details}</OverlayPresence>}
     </div>
   );
+  return renderWorkspace ? renderWorkspace(panel, details) : panel;
 }

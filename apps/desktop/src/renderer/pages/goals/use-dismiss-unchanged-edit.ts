@@ -12,6 +12,11 @@ export function useDismissUnchangedEdit(
       if (!editor.current || event.composedPath().includes(editor.current)) return;
       if (
         event.target instanceof Element &&
+        event.target.closest('button')?.form === editor.current
+      )
+        return;
+      if (
+        event.target instanceof Element &&
         event.target.closest(
           '.sheet-time-picker, .task-prerequisite-picker, [role="listbox"], .item-footer .sheet-actions',
         )

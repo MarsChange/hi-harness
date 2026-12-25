@@ -6,6 +6,7 @@ import { ForkIcon, useSidechatFork } from './sidechat-fork.js';
 import { SpeechInput } from './speech-input.js';
 import { selectRuntimeModel } from '@hi-harness/contracts/model';
 import type { MessageKey } from '../../i18n/locale-messages.js';
+import { failureMessages, workBuddyFailures } from '../../i18n/runtime-failures.js';
 import {
   appendDraftText,
   applyPrefill,
@@ -44,7 +45,7 @@ import { projectMonogram, projectTone } from './project-picker.js';
 import { currentRunProgress, runToolLabel } from './run-progress.js';
 import { toolFailure, runToolNotice } from '../diagnostics/tool-diagnostics.js';
 import type { ChatFileSource } from '../../host/native-channels.js';
-import { attachmentImage, ChatImage } from './chat-image.js';
+import { AttachmentDrafts } from './attachment-drafts.js';
 import {
   attachmentMarkdown,
   chooseChatFiles,
@@ -133,7 +134,6 @@ import type {
   ConversationRunStatus,
   ConversationRunSummary,
   MessageContent,
-  RuntimeFailureReason,
 } from '@hi-harness/contracts';
 import { createPortal } from 'react-dom';
 import { ModelPicker, type ExecutionSelectionPatch } from '../models/model-picker.js';
@@ -231,37 +231,6 @@ const antigravityPermissionLabels = {
   },
   full: { ...permissionLabels.full, hint: 'desktop.chat.antigravityFullHint' },
 } as const;
-const failureMessages: Record<RuntimeFailureReason, MessageKey> = {
-  model_quota_exhausted: 'desktop.chat.quota',
-  model_authorization_failed: 'desktop.chat.authorization',
-  model_rate_limited: 'desktop.chat.rateLimit',
-  model_tools_require_responses: 'desktop.chat.modelToolsRequireResponses',
-  model_tool_regex_unsupported: 'desktop.chat.modelToolRegexUnsupported',
-  model_tool_schema_invalid: 'desktop.chat.modelToolSchemaInvalid',
-  model_request_rejected: 'desktop.chat.modelRequestRejected',
-  model_context_exceeded: 'desktop.chat.contextLength',
-  model_service_unavailable: 'desktop.chat.modelUnavailable',
-  runtime_preparation_failed: 'desktop.chat.preparationFailed',
-  background_start_expired: 'desktop.chat.deadlineMissed',
-  runtime_session_busy: 'desktop.chat.codexBusy',
-  runtime_rejected: 'desktop.chat.runtimeRejected',
-  runtime_session_validation_unavailable: 'desktop.chat.sessionScopeUnconfirmed',
-  runtime_failed: 'desktop.chat.runtimeFailed',
-  runtime_timeout: 'desktop.chat.runtimeTimeout',
-  runtime_wake_interrupted: 'desktop.chat.incompleteOutcome',
-  runtime_connection_lost: 'desktop.chat.incompleteOutcome',
-  image_input_unavailable: 'desktop.chat.imageInputUnavailable',
-  image_input_limit: 'desktop.chat.imageInputLimit',
-  image_input_unsupported: 'desktop.chat.imageInputUnsupported',
-};
-const workBuddyFailures: Partial<Record<RuntimeFailureReason, MessageKey>> = {
-  model_authorization_failed: 'desktop.chat.workBuddyAuth',
-  runtime_preparation_failed: 'desktop.chat.workBuddySetup',
-  runtime_session_validation_unavailable: 'desktop.chat.workBuddyHistory',
-  model_request_rejected: 'desktop.chat.workBuddyModel',
-  runtime_connection_lost: 'desktop.chat.workBuddyLost',
-  runtime_timeout: 'desktop.chat.workBuddyLost',
-};
 const deliveryErrors: Record<string, MessageKey> = {
   invalid_request: 'desktop.chat.invalidMessage',
   too_large: 'desktop.chat.messageTooLarge',
@@ -2003,20 +1972,21 @@ export function ChatView({
       (opener?.isConnected ? opener : persona.current)?.focus();
     });
   };
+  const retryTurnId = chat?.status === 'queued' ? chat.retryingPreparationTurnId : undefined;
+  const canStop = active(chat) || Boolean(retryTurnId);
   useEffect(() => {
-    if (!active(chat)) {
-      stopRequested.current = false;
-      setStopping(false);
-    }
-  }, [chat?.status]);
+    stopRequested.current = false;
+    setStopping(false);
+  }, [canStop, chat?.conversationId, chat?.turnMessageId]);
   async function stopExecution() {
-    if (!active(chat) || stopRequested.current) return;
+    if (!chat || !canStop || stopRequested.current) return;
     const version = viewVersion.current;
     stopRequested.current = true;
     setStopping(true);
     setError('');
     try {
-      await client.interrupt(chat.conversationId);
+      if (retryTurnId) await client.cancelTurn(chat.conversationId, retryTurnId);
+      else await client.interrupt(chat.conversationId);
       // The execution receipt, not the HTTP response, determines the final state.
       if (mounted.current && version === viewVersion.current) subscription.current?.refresh();
     } catch {
@@ -2707,6 +2677,9 @@ export function ChatView({
     chat?.backgroundPause ??
     (chat?.backgroundPauseReason ? { reason: chat.backgroundPauseReason } : undefined);
   function composerPlaceholder() {
+    if (retryTurnId) {
+      return stopping ? t('desktop.chat.stopping') : t('desktop.chat.retryingPreparation');
+    }
     if (chat?.writerBlocked) return t('desktop.chat.waitForCodex');
     if (chat?.status === 'queued' && !backgroundPause) return t('desktop.chat.waiting');
     if (!active(chat) || ended || currentRun?.endedAt || stopping) return;
@@ -3761,6 +3734,11 @@ export function ChatView({
                     : t('desktop.chat.answerUnconfirmed')}
                 </span>
               )}
+              {message.preparationTimedOut && (
+                <span className="steering-status danger" role="status">
+                  {t('desktop.chat.preparationTimedOut')}
+                </span>
+              )}
               {(sendingStatus || message.steering) && (
                 <span className="steering-status" role="status">
                   {sendingStatus ?? steeringStatus(message.steering!)}
@@ -3832,6 +3810,9 @@ export function ChatView({
         )}
         {chat &&
           (chat.status === 'failed' || chat.status === 'unknown_outcome') &&
+          !rows.some(
+            ({ message }) => message.id === chat.turnMessageId && message.preparationTimedOut,
+          ) &&
           !(chat.writerBlocked && chat.failureReason === 'runtime_session_busy') && (
             <div className="runtime-progress" role="status">
               <strong>
@@ -4002,29 +3983,13 @@ export function ChatView({
               void send();
             }}
           >
-            {attachments.length > 0 && (
-              <div className="attachment-drafts">
-                {attachments.map((file) => (
-                  <span className="attachment-draft" key={file.path}>
-                    {file.kind === 'image' ? (
-                      <ChatImage image={attachmentImage(file)} name={file.name} />
-                    ) : (
-                      <span>{file.name}</span>
-                    )}
-                    <button
-                      type="button"
-                      aria-label={t('desktop.chat.remove') + file.name}
-                      onClick={() =>
-                        setAttachments((items) => items.filter((item) => item.path !== file.path))
-                      }
-                    >
-                      ×
-                    </button>
-                  </span>
-                ))}
-              </div>
-            )}
-            {attachmentBusy && <p role="status">{t('desktop.chat.attachingFiles')}</p>}
+            <AttachmentDrafts
+              attachments={attachments}
+              attachmentBusy={attachmentBusy}
+              onRemove={(path) =>
+                setAttachments((items) => items.filter((item) => item.path !== path))
+              }
+            />
             {quote && (
               <QuoteBlock
                 quote={quote.preview}
@@ -4184,7 +4149,7 @@ export function ChatView({
                   onActive={setSpeechActive}
                   onSend={(text) => void send(text)}
                 />
-                {!active(chat) || hasVisibleDraft(composer) ? (
+                {!canStop || hasVisibleDraft(composer) ? (
                   <button
                     type="submit"
                     className="send icon-button"

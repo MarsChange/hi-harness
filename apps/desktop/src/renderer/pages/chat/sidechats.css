@@ -1303,15 +1303,18 @@ button.sidechat-waiting:hover {
   gap: 2px;
   opacity: 0;
   pointer-events: none;
-  transition: opacity 120ms ease;
 }
 .sidechat-row:is(:hover, :focus-within) > .sidechat-row-actions-group {
+  position: static;
+  transform: none;
+  flex: none;
+  margin-right: 6px;
   opacity: 1;
   pointer-events: auto;
 }
 .sidechat-row.sidechat-t3-card:has(> .sidechat-row-actions-group):is(:hover, :focus-within)
   .sidechat-t3-status {
-  opacity: 0;
+  display: none;
 }
 .sidechat-row-actions-group > .icon-button {
   position: static;

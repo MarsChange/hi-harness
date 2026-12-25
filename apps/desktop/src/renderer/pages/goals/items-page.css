@@ -279,6 +279,14 @@
     background: color-mix(in srgb, var(--foreground) 3%, transparent);
   }
 }
+@media (hover: hover) and (pointer: fine) {
+  .item-row:not(:hover, :has(:focus-visible))
+    > .task-confirmation[data-reveal-on-hover]
+    .item-actions {
+    opacity: 0;
+    pointer-events: none;
+  }
+}
 .item-list .item-row[data-selected='true']::before {
   background: color-mix(in srgb, var(--accent) 7%, transparent);
 }
@@ -691,6 +699,12 @@
 .items-group .item-row .item-preview {
   font-size: 14px;
   line-height: 1.7;
+}
+.task-revision-popover button:enabled,
+.task-confirmation .item-actions button:enabled,
+.item-footer .item-actions button:enabled,
+.review-actions .item-actions button:enabled {
+  cursor: pointer;
 }
 .task-revision-popover {
   z-index: 50;

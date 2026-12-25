@@ -16,6 +16,7 @@ import { AccountAvatar, accountDisplayName } from '../pages/accounts/account-ava
 import { OverlayPresence } from '../ui/overlay-presence.js';
 import { isModelUsagePage } from '../pages/models/model-usage-navigation.js';
 import { LoadingLabel } from '../ui/loading.js';
+import { ScrollLoader } from '../ui/scroll-loader.js';
 import { SessionColumn } from './session-column.js';
 import { NavigationIcon } from './navigation-icon.js';
 import { AssistantStyleSettings } from '../pages/settings/assistant-style.js';
@@ -68,16 +69,20 @@ import {
 } from '../pages/ideas/ideas.js';
 import {
   GoalUpdatesPanel,
+  ProgressUpdateCard,
+  groupUpdatesByLocalDay,
   isNotFoundError,
   ProgressMarkdownBody,
   useGoalUpdates,
   useProgressOverlays,
   type ProgressFeedDelta,
 } from '../pages/goals/goal-updates.js';
-import { GoalTaskDetailPanel } from '../pages/goals/task-progress-timeline.js';
+import { GoalTaskDetailPanel, TaskHistory } from '../pages/goals/task-progress-timeline.js';
 import { dataScopeKey } from '@hi-harness/contracts';
 import { GoalWorkspace, type GoalConversation } from '../pages/goals/goal-workspace.js';
-import { TaskEditor } from '../pages/goals/goal-task-editor.js';
+import { WorkspaceTaskSheet, type WorkspaceDrafts } from '../pages/goals/workspace-task-sheet.js';
+import { TaskConfirmationPanel } from '../pages/chat/cards/task-confirmation.js';
+import { CompleteItems } from '../pages/goals/complete-items.js';
 import { GoalEditDialog } from '../pages/goals/goal-edit-dialog.js';
 import type { GoalEditResult } from '@hi-harness/client-sdk';
 import {
@@ -89,12 +94,13 @@ import {
 import { ItemsPage } from '../pages/goals/items-page.js';
 import { WideGoalLayout } from '../pages/goals/goal-heading.js';
 import { GoalActions, GoalDetailFrame, GoalPage } from '../pages/goals/goal-page.js';
+import { canEditGoal } from '../pages/goals/task-status.js';
 import { GoalStatusChip } from '../pages/goals/goal-status-chip.js';
 import { PartnerArchive } from '../pages/archive/partner-archive.js';
 import { OutputRulesSettings } from '../pages/settings/output-rules-settings.js';
 import { MultiDeviceAccessSettings } from '../pages/settings/multi-device-access.js';
 import { MemorySettingsPage } from '../pages/memory/memory-settings.js';
-import { useGoalPages, useGoalVersions } from '../pages/goals/goal-pages.js';
+import { preserveNewerGoals, useGoalPages, useGoalVersions } from '../pages/goals/goal-pages.js';
 import { client, subscribeThemeChanges, runtimeConnection } from '../host/chat-client.js';
 import type {
   Goal as FullGoal,
@@ -305,10 +311,24 @@ function progressToFeedItem(item: GoalProgress, goalTitle: string): GoalUpdateV2
   };
 }
 
-function feedDeltaToGoalProgress(item: GoalUpdateV2FeedItem): GoalProgress & {
-  previewText?: string;
-} {
+type TimelineEntry = GoalProgress & { feedItem?: GoalUpdateV2FeedItem; previewText?: string };
+
+async function readTimeline(goalId: string, inline: boolean, cursor?: string) {
+  if (!inline) return client.progress(goalId, cursor, 20, 'goal_only');
+  const feed = await client.goalUpdatesFeedV2({ goalId, limit: 20, ...(cursor ? { cursor } : {}) });
   return {
+    items: feed.items.map(feedDeltaToGoalProgress),
+    snapshot:
+      feed.totalCount === undefined
+        ? undefined
+        : { totalCount: feed.totalCount, latestSeq: feed.latestSeq },
+    nextCursor: feed.nextCursor,
+    scopeApplied: 'all' as const,
+  };
+}
+function feedDeltaToGoalProgress(item: GoalUpdateV2FeedItem): TimelineEntry {
+  return {
+    feedItem: item,
     progressId: item.updateId,
     seq: item.seq,
     subject: { type: 'goal', id: item.goalId },
@@ -325,9 +345,9 @@ function feedDeltaToGoalProgress(item: GoalUpdateV2FeedItem): GoalProgress & {
 }
 
 function mergeGoalProgressItems(
-  current: readonly GoalProgress[],
-  incoming: readonly GoalProgress[],
-): GoalProgress[] {
+  current: readonly TimelineEntry[],
+  incoming: readonly TimelineEntry[],
+): TimelineEntry[] {
   return [
     ...new Map([...current, ...incoming].map((item) => [item.progressId, item])).values(),
   ].sort((a, b) => {
@@ -338,7 +358,30 @@ function mergeGoalProgressItems(
   });
 }
 
-function GoalRuntimeDetail({
+function ProgressContinuation({
+  failed,
+  busy,
+  onLoad,
+}: {
+  failed: boolean;
+  busy: boolean;
+  onLoad(): void;
+}) {
+  if (!failed || busy) return <ScrollLoader continuous busy={busy} onLoad={onLoad} />;
+  return (
+    <div className="update-feed-footer">
+      <p className="update-feed-error" role="alert">
+        {t('desktop.goal.olderUpdatesFailed')}
+      </p>
+      <button type="button" className="update-load-more-btn" onClick={onLoad}>
+        {t('desktop.task.timelineRetry')}
+      </button>
+    </div>
+  );
+}
+
+export function GoalRuntimeDetail({
+  onRuleSaved,
   conversation,
   savedGoal,
   agentName,
@@ -352,6 +395,7 @@ function GoalRuntimeDetail({
   activeTaskId,
   selectedTaskSnapshot,
   onSelectTask,
+  onOpenReportTask,
   onBackToGoal,
   onActiveTaskTitleChange,
   restoreTask,
@@ -360,6 +404,7 @@ function GoalRuntimeDetail({
   agentName: string;
   goalId: string;
   savedGoal?: FullGoal | undefined;
+  onRuleSaved(goal: FullGoal): void;
   goalTitle: string;
   versions: ReturnType<typeof useGoalVersions>;
   latestDelta?: ProgressFeedDelta | undefined;
@@ -369,7 +414,8 @@ function GoalRuntimeDetail({
   activeTaskId: string;
   selectedTaskSnapshot?: Task | undefined;
   onSelectTask(task: Task, scrollTop: number): void;
-  onBackToGoal(deleted?: boolean): void;
+  onOpenReportTask(taskId: string, title: string): void;
+  onBackToGoal(reason?: 'deleted' | 'create'): void;
   onActiveTaskTitleChange(title: string): void;
   restoreTask?: { taskId: string; scrollTop: number; seq: number } | undefined;
 }) {
@@ -383,17 +429,25 @@ function GoalRuntimeDetail({
   const [fallbackDetailItem, setFallbackDetailItem] = useState<GoalProgress>();
   const inline = Boolean(conversation);
   const [addingTask, setAddingTask] = useState(false);
+
+  const [completing, setCompleting] = useState<Task>();
+  const [completionWarning, setCompletionWarning] = useState('');
   const [deletedNotice, setDeletedNotice] = useState(false);
 
-  // Layer 1 goal-only progress state (tracks scopeApplied + hasLegacy + live incremental updates without page resets).
-  const [progressItems, setProgressItems] = useState<GoalProgress[]>([]);
+  // The inline workspace includes task reports. External goal dialogs keep the goal-only timeline.
+  const [progressItems, setProgressItems] = useState<TimelineEntry[]>([]);
+  const timelineScope = inline ? 'all' : 'goal_only';
   const [progressCursor, setProgressCursor] = useState<string>();
+  const [progressSnapshot, setProgressSnapshot] = useState<{
+    totalCount: number;
+    latestSeq: number;
+  }>();
   const [progressLoading, setProgressLoading] = useState(true);
   const [progressLoadingMore, setProgressLoadingMore] = useState(false);
   const [progressFailed, setProgressFailed] = useState(false);
   const [progressScopeApplied, setProgressScopeApplied] = useState<
     'all' | 'goal_only' | 'legacy_only' | undefined
-  >('goal_only');
+  >();
   const [hasLegacy, setHasLegacy] = useState(false);
   const [progressReloadTick, setProgressReloadTick] = useState(0);
   const progressReqSeqRef = useRef(0);
@@ -432,6 +486,7 @@ function GoalRuntimeDetail({
     let live = true;
     lastAppliedGoalDeltaSeqRef.current = latestDelta?.seq ?? 0;
     setProgressItems([]);
+    setProgressSnapshot(undefined);
     setProgressCursor(undefined);
     setProgressLoadingMore(false);
     setProgressScopeApplied(undefined);
@@ -442,19 +497,31 @@ function GoalRuntimeDetail({
     setLegacyCursor(undefined);
     setLegacyLoadedOnce(false);
     setLegacyFailed(false);
-    void client
-      .progress(goalId, undefined, 20, 'goal_only')
+    setHasLegacy(false);
+    if (inline) {
+      // The scoped feed does not include the legacy archive indicator.
+      void client.progress(goalId, undefined, 1, 'goal_only').then(
+        (page) => {
+          if (live) setHasLegacy(Boolean(page.hasLegacy));
+        },
+        () => {
+          if (live) setHasLegacy(true);
+        },
+      );
+    }
+    void readTimeline(goalId, inline)
       .then((page) => {
         if (!live || progressReqSeqRef.current !== seq) return;
         // Keep deltas received while the initial page was in flight.
-        if (page.scopeApplied === 'goal_only') {
+        if (page.scopeApplied === timelineScope) {
+          if ('snapshot' in page) setProgressSnapshot(page.snapshot);
           setProgressItems((current) => mergeGoalProgressItems(current, page.items));
           setProgressCursor(page.nextCursor);
         } else {
           setProgressItems([]);
         }
         setProgressScopeApplied(page.scopeApplied);
-        setHasLegacy(page.scopeApplied === 'goal_only' && Boolean(page.hasLegacy));
+        if (page.scopeApplied === 'goal_only') setHasLegacy(Boolean(page.hasLegacy));
         setProgressLoading(false);
       })
       .catch(() => {
@@ -465,29 +532,45 @@ function GoalRuntimeDetail({
     return () => {
       live = false;
     };
-  }, [goalId, progressReloadTick]);
+  }, [goalId, inline, timelineScope, progressReloadTick]);
 
-  // Incrementally prepend new goal-overall progress without extra queries or pagination resets.
+  // Merge new reports without resetting pagination.
   useEffect(() => {
     if (!latestDelta || latestDelta.seq <= lastAppliedGoalDeltaSeqRef.current) return;
     lastAppliedGoalDeltaSeqRef.current = latestDelta.seq;
-    if (!progressLoading && progressScopeApplied !== 'goal_only') return;
+    if (!progressLoading && progressScopeApplied !== timelineScope) return;
     const matching = latestDelta.items
-      .filter((item) => item.goalId === goalId && !item.taskId)
+      .filter((item) => item.goalId === goalId && (inline || !item.taskId))
       .map(feedDeltaToGoalProgress);
     if (matching.length === 0) return;
     setProgressItems((current) => mergeGoalProgressItems(current, matching));
-  }, [latestDelta, goalId, progressLoading, progressScopeApplied]);
+  }, [latestDelta, goalId, inline, timelineScope, progressLoading, progressScopeApplied]);
+
+  const activityCount = useMemo(() => {
+    if (progressLoading) return '';
+    // Older runtimes only give us a reliable count when the history is complete.
+    if (!progressSnapshot)
+      return !progressCursor && progressItems.length ? String(progressItems.length) : '';
+    // Items are deduplicated by update ID. Older pages and replayed deltas already
+    // belong to the snapshot, even when they were not on the first page.
+    const total = progressItems.reduce(
+      (count, item) =>
+        item.feedItem && item.feedItem.seq > progressSnapshot.latestSeq ? count + 1 : count,
+      progressSnapshot.totalCount,
+    );
+    return total ? String(total) : '';
+  }, [progressLoading, progressSnapshot, progressItems, progressCursor]);
 
   const loadMoreProgress = useCallback(async () => {
     if (!progressCursor || progressLoadingMore) return;
     const seq = progressReqSeqRef.current;
     setProgressLoadingMore(true);
     try {
-      const page = await client.progress(goalId, progressCursor, 20, 'goal_only');
+      const page = await readTimeline(goalId, inline, progressCursor);
       if (progressReqSeqRef.current !== seq) return;
+      if (page.nextCursor === progressCursor) throw new Error('Progress cursor did not advance');
       setProgressFailed(false);
-      if (page.scopeApplied !== 'goal_only') {
+      if (page.scopeApplied !== timelineScope) {
         setProgressScopeApplied(page.scopeApplied);
         setProgressCursor(undefined);
         setHasLegacy(false);
@@ -500,7 +583,7 @@ function GoalRuntimeDetail({
     } finally {
       if (progressReqSeqRef.current === seq) setProgressLoadingMore(false);
     }
-  }, [goalId, progressCursor, progressLoadingMore]);
+  }, [goalId, inline, timelineScope, progressCursor, progressLoadingMore]);
 
   const loadLegacyHistory = useCallback(
     async (cursor?: string) => {
@@ -510,6 +593,7 @@ function GoalRuntimeDetail({
       try {
         const page = await client.progress(goalId, cursor, 20, 'legacy_only');
         if (page.scopeApplied !== 'legacy_only') throw new Error('Unsupported legacy scope');
+        if (cursor && page.nextCursor === cursor) throw new Error('History cursor did not advance');
         setLegacyItems((current) =>
           cursor ? mergeGoalProgressItems(current, page.items) : [...page.items],
         );
@@ -572,7 +656,7 @@ function GoalRuntimeDetail({
         if (!live || singleTaskSeqRef.current !== seq) return;
         if (loaded.goalId !== goalId) {
           setDeletedNotice(true);
-          onBackToGoal(true);
+          onBackToGoal('deleted');
           return;
         }
         setSingleTaskState({ taskId: activeTaskId, task: loaded, loading: false, error: '' });
@@ -581,7 +665,7 @@ function GoalRuntimeDetail({
         if (!live || singleTaskSeqRef.current !== seq) return;
         if (isNotFoundError(err)) {
           setDeletedNotice(true);
-          onBackToGoal(true);
+          onBackToGoal('deleted');
           return;
         }
         setSingleTaskState((prev) => ({
@@ -640,6 +724,7 @@ function GoalRuntimeDetail({
 
   function handleTaskChanged(result?: import('../pages/goals/goal-task-editor.js').TaskSaveResult) {
     if (result && 'status' in result && result.status === 'deleted') {
+      setCompletionWarning(deliveryWarning(result) || t('desktop.goal.taskUpdated'));
       tasks.reload();
       counts.reload();
       return;
@@ -666,10 +751,12 @@ function GoalRuntimeDetail({
     counts.reload();
   }
 
-  if (activeTaskId) {
+  const editable = canEditGoal(state) && (!goal || canEditGoal(goal.state));
+  function taskDetail() {
     if (activeTask) {
       return (
         <GoalTaskDetailPanel
+          readOnly={!editable}
           agentName={agentName}
           key={activeTask.taskId}
           task={activeTask}
@@ -684,7 +771,7 @@ function GoalRuntimeDetail({
           }
           onRetryRefresh={() => setSingleTaskReloadTick((n) => n + 1)}
           onChanged={handleTaskChanged}
-          onBack={() => onBackToGoal(false)}
+          onBack={() => onBackToGoal()}
         />
       );
     }
@@ -707,6 +794,7 @@ function GoalRuntimeDetail({
       </div>
     );
   }
+  if (activeTaskId && !inline) return taskDetail();
   if (!goal)
     return (
       <div className="evidence">
@@ -752,7 +840,7 @@ function GoalRuntimeDetail({
     </ul>
   );
   const scopeUnsupported =
-    !progressLoading && !progressFailed && progressScopeApplied !== 'goal_only';
+    !progressLoading && !progressFailed && progressScopeApplied !== timelineScope;
 
   function openGoalProgressDetail(item: GoalProgress) {
     if (!item.legacy && progressScopeApplied === 'goal_only') {
@@ -769,13 +857,17 @@ function GoalRuntimeDetail({
       save={client.updateGoalRule}
       add={client.addGoalRule}
       remove={client.deleteGoalRule}
-      onSaved={(updated) =>
-        setGoal((current) => (current && current.revision > updated.revision ? current : updated))
-      }
+      onSaved={(updated) => {
+        setGoal((current) => (current && current.revision > updated.revision ? current : updated));
+        onRuleSaved(updated);
+      }}
     />
   );
+  const completed = counts.items.reduce((n, row) => n + (row.state === 'done' ? row.count : 0), 0);
+  const total = counts.items.reduce((n, row) => n + row.count, 0);
   const taskList = (
     <GoalTaskPreviewList
+      inline={inline}
       agentName={agentName}
       tasks={tasks.items}
       counts={counts.loading || counts.failed ? undefined : counts.items}
@@ -784,18 +876,32 @@ function GoalRuntimeDetail({
       hasMore={Boolean(tasks.cursor)}
       onMore={tasks.more}
       onReload={tasks.reload}
-      onSelectTask={onSelectTask}
+      selectedId={activeTaskId}
+      onSelectTask={(task, scrollTop) => {
+        setAddingTask(false);
+        onSelectTask(task, scrollTop);
+      }}
       restoreTask={restoreTask}
-      {...(inline && (state === 'active' || state === 'paused')
-        ? { onAdd: () => setAddingTask(true) }
+      {...(inline && editable
+        ? {
+            onAdd: () => {
+              if (activeTaskId) onBackToGoal('create');
+              setAddingTask(true);
+            },
+            onComplete: setCompleting,
+          }
         : {})}
     />
   );
-  const timeline = (
+  const timeline = (showTasks?: () => void, visible = true) => (
     <>
       <div className="goal-timeline-heading">
-        <h3>{t('settings.App.activity')}</h3>
-        <GoalStatusChip state={state} />
+        <h3>{t(inline ? 'settings.App.progress' : 'settings.App.activity')}</h3>
+        {inline ? (
+          activityCount && <small>{activityCount}</small>
+        ) : (
+          <GoalStatusChip state={state} />
+        )}
       </div>
       {scopeUnsupported && (
         <p className="goal-scope-notice" role="status">
@@ -813,14 +919,45 @@ function GoalRuntimeDetail({
           </button>
         </div>
       ) : null}
+      {inline && progressLoading && <LoadingLabel>{t('desktop.goal.updatesLoading')}</LoadingLabel>}
+      {inline &&
+        !progressLoading &&
+        !progressFailed &&
+        !scopeUnsupported &&
+        !progressItems.length &&
+        !progressCursor &&
+        !hasLegacy && <p className="goal-activity-empty">{t('desktop.goal.noMatchingUpdates')}</p>}
+      {inline && progressScopeApplied === 'all' && (
+        <div className="workspace-feed">
+          {groupUpdatesByLocalDay(
+            progressItems.flatMap((entry) => (entry.feedItem ? [entry.feedItem] : [])),
+          ).map((day) => (
+            <section key={day.dayKey}>
+              <h4>{day.label}</h4>
+              {day.items.map((item) => (
+                <ProgressUpdateCard
+                  key={item.updateId}
+                  item={item}
+                  variant="workspace"
+                  activeTaskId={activeTaskId}
+                  timeId="workspace-time"
+                  onOpenTask={(_goalId, taskId, title) => {
+                    setAddingTask(false);
+                    onOpenReportTask(taskId, title);
+                    showTasks?.();
+                  }}
+                  onOpenUpdate={progressOverlays.openUpdate}
+                  onOpenAttachment={progressOverlays.openAttachmentFromCard}
+                />
+              ))}
+            </section>
+          ))}
+        </div>
+      )}
       {progressScopeApplied === 'goal_only' && (
         <ol className="goal-timeline">
           {progressItems.map((item) => {
-            const preview = (
-              inline
-                ? item.content
-                : ((item as { previewText?: string }).previewText ?? item.content)
-            ).trim();
+            const preview = (item.previewText ?? item.content).trim();
             return (
               <li key={item.progressId} data-goal-progress-id={item.progressId}>
                 <time dateTime={item.recordedAt}>{goalTimelineTime(item.recordedAt)}</time>
@@ -847,21 +984,12 @@ function GoalRuntimeDetail({
           )}
         </ol>
       )}
-      {progressCursor && (
-        <button
-          type="button"
-          className="pill"
-          disabled={progressLoadingMore}
-          onClick={() => void loadMoreProgress()}
-        >
-          {progressLoadingMore ? (
-            <LoadingLabel>{t('desktop.action.loading')}</LoadingLabel>
-          ) : progressFailed ? (
-            t('desktop.task.timelineRetry')
-          ) : (
-            t('settings.refinement.loadMore')
-          )}
-        </button>
+      {visible && progressCursor && (
+        <ProgressContinuation
+          failed={progressFailed}
+          busy={progressLoadingMore}
+          onLoad={loadMoreProgress}
+        />
       )}
       {hasLegacy && (
         <section className="goal-legacy-section" aria-label={t('desktop.goal.legacyHistoryTitle')}>
@@ -922,19 +1050,12 @@ function GoalRuntimeDetail({
                       );
                     })}
                   </ol>
-                  {legacyCursor && (
-                    <button
-                      type="button"
-                      className="pill"
-                      disabled={legacyLoading}
-                      onClick={() => void loadLegacyHistory(legacyCursor)}
-                    >
-                      {legacyLoading ? (
-                        <LoadingLabel>{t('desktop.action.loading')}</LoadingLabel>
-                      ) : (
-                        t('settings.refinement.loadMore')
-                      )}
-                    </button>
+                  {visible && legacyCursor && (
+                    <ProgressContinuation
+                      failed={legacyFailed}
+                      busy={legacyLoading}
+                      onLoad={() => void loadLegacyHistory(legacyCursor)}
+                    />
                   )}
                 </>
               )}
@@ -946,6 +1067,23 @@ function GoalRuntimeDetail({
   );
   return (
     <>
+      {editable && completing && (
+        <CompleteItems
+          agentName={agentName}
+          items={[completing]}
+          onClose={() => setCompleting(undefined)}
+          onConfirm={async () => {
+            const result = await taskActions.update(completing, { state: 'done' });
+            handleTaskChanged(result);
+            setCompletionWarning(deliveryWarning(result));
+          }}
+        />
+      )}
+      {completionWarning && (
+        <FeedbackToast onDismiss={() => setCompletionWarning('')}>
+          {completionWarning}
+        </FeedbackToast>
+      )}
       {deletedNotice && <FeedbackToast>{t('desktop.task.deletedNotice')}</FeedbackToast>}
       {(failed || progressFailed) && (
         <FeedbackToast tone="danger">{t('settings.App.couldNotRefreshShowingThe')}</FeedbackToast>
@@ -954,44 +1092,101 @@ function GoalRuntimeDetail({
       {conversation ? (
         <GoalWorkspace
           conversation={conversation}
-          heading={{ ...conversation.heading, goal }}
-          taskCount={
-            counts.items.length ? String(counts.items.reduce((n, row) => n + row.count, 0)) : ''
-          }
-          ruleCount={goal.rules.length}
+          heading={{
+            ...conversation.heading,
+            goal,
+            save: client.editGoal,
+            onSaved: (next) => {
+              setGoal((current) => (current && current.revision > next.revision ? current : next));
+              conversation.heading.onSaved(next);
+            },
+          }}
+          activity={timeline}
+          activityCount={activityCount}
+          taskCount={total ? completed + ' / ' + total : ''}
           rules={ruleList}
-          activityCount={progressItems.length ? String(progressItems.length) : ''}
-          activity={() => timeline}
-          tasks={(visible) => (
-            <>
-              {taskList}
-              <SchedulesPanel goalId={goalId} goalOnly active={visible} />
-            </>
-          )}
+          ruleCount={goal.rules.length}
+          tasks={taskList}
+          readOnly={!editable}
+          taskDetail={
+            activeTaskId || (addingTask && editable) ? (
+              <div className="workspace-item" key={activeTaskId || 'create'}>
+                {activeTaskId && !activeTask ? (
+                  <>
+                    <button
+                      className="workspace-return"
+                      type="button"
+                      onClick={() => onBackToGoal()}
+                    >
+                      <Icon name="close" />
+                      {t('desktop.chat.close')}
+                    </button>
+                    {taskDetail()}
+                  </>
+                ) : (
+                  <WorkspaceTaskSheet
+                    task={activeTask}
+                    history={
+                      activeTask && <TaskHistory task={activeTask} latestDelta={latestDelta} />
+                    }
+                    drafts={conversation.drafts}
+                    tasks={tasks.items}
+                    actions={taskActions}
+                    agentName={agentName}
+                    readOnly={!editable}
+                    onComplete={setCompleting}
+                    onCompose={conversation.onCompose}
+                    confirmation={
+                      activeTask?.state === 'awaiting_confirmation'
+                        ? (footer) => (
+                            <TaskConfirmationPanel
+                              footer={footer}
+                              readOnly={!editable}
+                              revisionPopover
+                              onExpired={() => {
+                                setCompletionWarning(t('desktop.task.replyExpired'));
+                                handleTaskChanged();
+                              }}
+                              key={activeTask.confirmation?.confirmationId}
+                              task={activeTask}
+                              onResolved={(key) => {
+                                setCompletionWarning(t(key));
+                                handleTaskChanged();
+                              }}
+                            />
+                          )
+                        : undefined
+                    }
+                    onSelect={(item) => {
+                      setAddingTask(false);
+                      onSelectTask(item, 0);
+                    }}
+                    onBack={() => (activeTaskId ? onBackToGoal() : setAddingTask(false))}
+                    onSaved={(result) => {
+                      handleTaskChanged(result);
+                      if ('revision' in result) setCompletionWarning(deliveryWarning(result));
+                    }}
+                  />
+                )}
+                {activeTask &&
+                  singleTaskState.taskId === activeTask.taskId &&
+                  singleTaskState.error && (
+                    <div role="alert">
+                      {singleTaskState.error}
+                      <button type="button" onClick={() => setSingleTaskReloadTick((n) => n + 1)}>
+                        {t('desktop.task.timelineRetry')}
+                      </button>
+                    </div>
+                  )}
+              </div>
+            ) : null
+          }
         />
       ) : (
         <>
           {taskList}
-          {timeline}
+          {timeline()}
         </>
-      )}
-      {addingTask && (
-        <Drawer
-          className="prd-dialog goal-form-dialog"
-          title={t('desktop.task.add')}
-          onClose={() => setAddingTask(false)}
-        >
-          <TaskEditor
-            task={undefined}
-            tasks={tasks.items}
-            actions={taskActions}
-            onCancel={() => setAddingTask(false)}
-            onSaved={(result) => {
-              handleTaskChanged(result);
-              setAddingTask(false);
-            }}
-          />
-        </Drawer>
       )}
       <OverlayPresence>
         {managing && (
@@ -1013,6 +1208,7 @@ function GoalRuntimeDetail({
               counts={counts.loading || counts.failed ? undefined : counts.items}
               actions={taskActions}
               onChanged={handleTaskChanged}
+              readOnly={!editable}
             />
             {tasks.failed && <button onClick={tasks.reload}>{t('desktop.items.reload')}</button>}
             {tasks.cursor && (
@@ -1021,7 +1217,7 @@ function GoalRuntimeDetail({
               </button>
             )}
             <h3>{t('settings.App.schedules')}</h3>
-            <SchedulesPanel key={`schedules:${goalId}`} goalId={goalId} />
+            <SchedulesPanel readOnly={!editable} key={`schedules:${goalId}`} goalId={goalId} />
           </Drawer>
         )}
       </OverlayPresence>
@@ -1207,7 +1403,7 @@ function PersonalAgentApp({
   );
   const versions = useGoalVersions(connectionScope);
   const readGoals = useCallback((cursor?: string) => client.goals(cursor, 20), [connectionScope]);
-  const goalPage = useGoalPages(readGoals, versions?.goalsVersion);
+  const goalPage = useGoalPages(readGoals, versions?.goalsVersion, true, preserveNewerGoals);
   const { items: goals, setItems: setGoals } = goalPage;
   const goalsError = goalPage.failed ? t('settings.App.couldNotLoadGoalsReconnecting') : '';
   const [goalReceipt, setGoalReceipt] = useState<{
@@ -1556,6 +1752,11 @@ function PersonalAgentApp({
   }, []);
   const [sessionQuery, setSessionQuery] = useState('');
   const scopeKey = dataScopeKey(scope);
+  const taskDrafts = useMemo(() => new Map<string, WorkspaceDrafts>(), [scopeKey]);
+  function draftsForGoal(key: string) {
+    if (!taskDrafts.has(key)) taskDrafts.set(key, new Map());
+    return taskDrafts.get(key)!;
+  }
   const seenMessages = useMemo(() => new Map<string, SeenMessage>(), [scopeKey, harnessRevision]);
   useEffect(() => {
     setSelectedGoalTask((current) => (current?.sourceGoalId === selectedId ? current : undefined));
@@ -1595,12 +1796,15 @@ function PersonalAgentApp({
     void Promise.allSettled(missingGoals.map((id) => client.goal(id))).then((results) => {
       if (!live) return;
       setExtraGoals((previous) =>
-        results.flatMap((r, i) =>
-          r.status === 'fulfilled'
-            ? [r.value]
-            : /not_found|404/.test(String(r.reason))
-              ? []
-              : previous.filter((g) => g.goalId === missingGoals[i]),
+        preserveNewerGoals(
+          previous,
+          results.flatMap((r, i) =>
+            r.status === 'fulfilled'
+              ? [r.value]
+              : /not_found|404/.test(String(r.reason))
+                ? []
+                : previous.filter((g) => g.goalId === missingGoals[i]),
+          ),
         ),
       );
       const index = missingGoals.indexOf(selectedId);
@@ -1901,13 +2105,16 @@ function PersonalAgentApp({
     setInGoalChat(true);
     if (request) setAdditions((pending) => [...pending, { goalId: goal.goalId, text: request }]);
   }
-  function acceptGoalUpdate(updated: GoalEditResult<FullGoal>) {
+  function syncGoal(updated: FullGoal) {
     const apply = (current: readonly GoalSummary[]) =>
       current.map((item) =>
         item.goalId === updated.goalId && item.revision <= updated.revision ? updated : item,
       );
     setGoals(apply);
     setExtraGoals(apply);
+  }
+  function acceptGoalUpdate(updated: GoalEditResult<FullGoal>) {
+    syncGoal(updated);
     setGoalActionError('');
     setGoalReceipt({ scope: connectionScope, goal: updated });
   }
@@ -2217,11 +2424,11 @@ function PersonalAgentApp({
       fromItems={fromItems}
       inline={page === 'goals'}
       key={selectedGoal.goalId}
-      title={selectedGoalTask ? selectedGoalTask.title : selectedGoal.title}
+      title={selectedGoalTask && page !== 'goals' ? selectedGoalTask.title : selectedGoal.title}
       className="prd-dialog goal-detail-dialog"
       focusTitleOnOpen
       onBack={
-        selectedGoalTask
+        selectedGoalTask && page !== 'goals'
           ? () => {
               const prevTask = selectedGoalTask;
               setSelectedGoalTask(undefined);
@@ -2254,6 +2461,7 @@ function PersonalAgentApp({
         </>
       )}
       <GoalRuntimeDetail
+        onRuleSaved={syncGoal}
         savedGoal={
           goalReceipt?.scope === connectionScope && goalReceipt.goal.goalId === selectedGoal.goalId
             ? goalReceipt.goal
@@ -2262,12 +2470,15 @@ function PersonalAgentApp({
         conversation={
           page === 'goals'
             ? {
+                drafts: draftsForGoal(selectedGoal.goalId),
                 heading: {
+                  onSaved: acceptGoalUpdate,
                   actions: goalActions(selectedGoal, true),
                   fromItems,
                   onBack: fromItems ? () => show('todo') : closeGoalDetail,
                 },
                 active: inGoalChat || goalHistory,
+                unread: unread.goalIds.includes(selectedGoal.goalId),
                 onCompose: (text) => {
                   setAdditions((pending) => [...pending, { goalId: selectedGoal.goalId, text }]);
                   changeGoalConversation(true);
@@ -2312,6 +2523,7 @@ function PersonalAgentApp({
         activeTaskId={selectedGoalTask?.taskId ?? ''}
         selectedTaskSnapshot={selectedGoalTask?.snapshot}
         restoreTask={restoreGoalTask}
+        onOpenReportTask={(taskId, title) => setSelectedGoalTask({ taskId, title, scrollTop: 0 })}
         onSelectTask={(task, scrollTop) => {
           setSelectedGoalTask({
             taskId: task.taskId,
@@ -2320,10 +2532,10 @@ function PersonalAgentApp({
             snapshot: task,
           });
         }}
-        onBackToGoal={(deleted) => {
+        onBackToGoal={(reason) => {
           const prevTask = selectedGoalTask;
           setSelectedGoalTask(undefined);
-          if (prevTask && !deleted) {
+          if (prevTask && !reason) {
             setRestoreGoalTask((prev) => ({
               taskId: prevTask.taskId,
               scrollTop: prevTask.scrollTop,
@@ -2455,7 +2667,7 @@ function PersonalAgentApp({
       )}
       {itemsOpened && (
         <ItemsPage
-          key={scopeKey}
+          key={'items:' + scopeKey}
           agentName={agentName}
           versions={versions}
           scopeKey={scopeKey}

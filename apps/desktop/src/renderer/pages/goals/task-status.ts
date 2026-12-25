@@ -1,6 +1,10 @@
 import type { MessageKey } from '../../i18n/locale-messages.js';
 import { t } from '../../i18n/locale.js';
-import type { Task } from '@hi-harness/contracts';
+import type { GoalSummary, Task } from '@hi-harness/contracts';
+
+export function canEditGoal(state: GoalSummary['state'] | undefined) {
+  return state === 'active' || state === 'paused';
+}
 
 export const taskStatusOrder = ['awaiting_confirmation', 'open', 'done', 'closed'] as const;
 const taskStatusKeys: Record<Task['state'], MessageKey> = {

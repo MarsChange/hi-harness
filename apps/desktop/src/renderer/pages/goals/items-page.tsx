@@ -30,6 +30,7 @@ import type { WorkspaceDrafts } from './workspace-task-sheet.js';
 import { InboxTaskDetail } from './inbox-task-detail.js';
 import {
   assigneeLabel,
+  canEditGoal,
   itemSections,
   matchesTaskFilter,
   taskStatusLabel,
@@ -191,7 +192,24 @@ export function ItemsPage({
     itemsBody.current?.scrollTo(0, 0);
     setCurrentGroup(undefined);
   }
-  const [titles, setTitles] = useState<Record<string, string>>({});
+  const [linkedGoals, setLinkedGoals] = useState<
+    Record<string, Pick<GoalSummary, 'title' | 'state'>>
+  >({});
+  function linkedGoal(id: string) {
+    return goals.find((goal) => goal.goalId === id) ?? linkedGoals[id];
+  }
+  function canEdit(item: Task) {
+    if (!item.goalId) return true;
+    const state = linkedGoal(item.goalId)?.state;
+    return canEditGoal(state);
+  }
+  function canMarkDone(item: Task) {
+    return (
+      item.worker === 'human' &&
+      (item.state === 'open' || item.state === 'in_progress') &&
+      canEdit(item)
+    );
+  }
   useEffect(() => {
     let live = true;
     if (!active) return;
@@ -203,10 +221,13 @@ export function ItemsPage({
       ),
     ];
     void Promise.allSettled(
-      ids.map(async (id) => [id, (await client.goal(id)).title] as const),
+      ids.map(async (id) => {
+        const { title, state } = await client.goal(id);
+        return [id, { title, state }] as const;
+      }),
     ).then((results) => {
       if (live)
-        setTitles(
+        setLinkedGoals(
           Object.fromEntries(results.flatMap((r) => (r.status === 'fulfilled' ? [r.value] : []))),
         );
     });
@@ -221,9 +242,7 @@ export function ItemsPage({
     setNotice(undefined);
   }, [scopeKey]);
 
-  const actionable = allItems.filter(
-    (item) => item.worker === 'human' && (item.state === 'open' || item.state === 'in_progress'),
-  );
+  const actionable = allItems.filter(canMarkDone);
   const checked = actionable.filter((item) => checkedIds.has(item.taskId));
   const [selectedDetail, setSelectedDetail] = useState<Task>();
   const currentSelection = useRef(selectedId);
@@ -295,10 +314,7 @@ export function ItemsPage({
   function goalLink(item: Task, detail = false) {
     const goalId = item.goalId;
     if (!goalId) return detail ? null : t('desktop.items.standalone');
-    const label =
-      goals.find((goal) => goal.goalId === goalId)?.title ??
-      titles[goalId] ??
-      t('desktop.task.linkedGoal');
+    const label = linkedGoal(goalId)?.title ?? t('desktop.task.linkedGoal');
     return (
       <button
         className="item-link"
@@ -319,6 +335,11 @@ export function ItemsPage({
         {detail && <Icon name="chevron" />}
       </button>
     );
+  }
+  function openDetail(item: Task, button: HTMLButtonElement) {
+    if (!selectedId) savedScroll.current = itemsBody.current?.scrollTop;
+    opener.current = button;
+    setSelectedId(item.taskId);
   }
   function closeDetail() {
     setSelectedId(undefined);
@@ -346,7 +367,7 @@ export function ItemsPage({
     entries: readonly Task[],
     state: Exclude<Task['state'], 'awaiting_confirmation'>,
   ) {
-    if (!entries.length || save.current.active) return;
+    if (!entries.length || save.current.active || !entries.every(canEdit)) return;
     save.current = { active: true };
     setSavingIds(entries.map((item) => item.taskId));
     setNotice(undefined);
@@ -384,8 +405,20 @@ export function ItemsPage({
           state: replies[id] ?? { feedback: '' },
           change: (next) => setReplies((previous) => ({ ...previous, [id]: next })),
         }}
+        readOnly={!canEdit(item)}
+        revisionPopover
+        onRequestRevision={
+          source
+            ? (button) =>
+                openDetail(
+                  item,
+                  button.closest('.item-row')?.querySelector<HTMLButtonElement>('.item-open') ??
+                    button,
+                )
+            : undefined
+        }
         summaryShown={!!source}
-        actionsInDetail={!!source && item.taskId === selectedId}
+        actionsInDetail={source ? item.taskId === selectedId : !footer}
         source={source}
         footer={source ? null : footer}
         onExpired={() => {
@@ -414,8 +447,7 @@ export function ItemsPage({
             </div>
           );
           const preview = request?.context ?? item.description;
-          const canComplete =
-            item.worker === 'human' && (item.state === 'open' || item.state === 'in_progress');
+          const canComplete = canMarkDone(item);
           return (
             <li
               className="item-row"
@@ -474,9 +506,8 @@ export function ItemsPage({
                   .join(' ')}
                 onClick={(event) => {
                   event.currentTarget.focus({ preventScroll: true });
-                  if (!selectedId) savedScroll.current = itemsBody.current?.scrollTop;
-                  opener.current = event.currentTarget;
-                  setSelectedId(current ? undefined : item.taskId);
+                  if (current) closeDetail();
+                  else openDetail(item, event.currentTarget);
                 }}
               >
                 <span className="item-copy tab-card-body">
@@ -535,6 +566,7 @@ export function ItemsPage({
     <InboxTaskDetail
       key={selected.taskId}
       task={selected}
+      readOnly={!canEdit(selected)}
       compact={compact}
       latestDelta={latestDelta}
       onCompose={onCompose}
@@ -562,7 +594,7 @@ export function ItemsPage({
       footerRef={setFooter}
       footer={
         <>
-          {(selected.state === 'open' || selected.state === 'in_progress') && (
+          {canEdit(selected) && (selected.state === 'open' || selected.state === 'in_progress') && (
             <div className="detail-actions item-actions">
               {!selected.goalId && (
                 <button
@@ -779,7 +811,7 @@ export function ItemsPage({
           </div>
         </div>
       </section>
-      {completing && (
+      {completing && completing.every(canEdit) && (
         <CompleteItems
           agentName={agentName}
           items={completing}

@@ -1,8 +1,14 @@
-import { useDismissUnchangedEdit } from './use-dismiss-unchanged-edit.js';
+import { findScrollParent } from '../../ui/scroll-loader.js';
+import { OverlayPresence } from '../../ui/overlay-presence.js';
 import { FeedbackToast } from '../../ui/result-toast.js';
 import { desktopLanguage, t } from '../../i18n/locale.js';
 import { LoadingLabel } from '../../ui/loading.js';
-import { assigneeLabel, orderedGoalTasks, taskProgressPreview } from './task-status.js';
+import {
+  canEditGoal,
+  assigneeLabel,
+  orderedGoalTasks,
+  taskProgressPreview,
+} from './task-status.js';
 import { TaskStatusChip } from './task-status-chip.js';
 import { TaskConfirmationPanel } from '../chat/cards/task-confirmation.js';
 import { useEffect, useRef, useState } from 'react';
@@ -11,9 +17,9 @@ import { TextArea } from '@heroui/react/textarea';
 import { TaskEditor, TaskConditions, type TaskActions } from './goal-task-editor.js';
 import type { Goal, Task } from '@hi-harness/contracts';
 import { taskUrgency } from './task-time.js';
-import { Icon } from '../../ui/components.js';
+import { Drawer, Icon } from '../../ui/components.js';
 import { PetAvatar } from '../pets/pet-avatar.js';
-import { formatDayDividerLabel, formatUpdateClock, findScrollParent } from './goal-updates.js';
+import { formatDayDividerLabel, formatUpdateClock } from './goal-updates.js';
 
 export function deliveryWarning(result: GoalEditResult<unknown>) {
   const destinations = result.notificationUnconfirmed;
@@ -47,32 +53,29 @@ export function GoalRules({
   add(goalId: string, text: string, revision: number): Promise<GoalEditResult<Goal>>;
   onSaved(goal: Goal): void;
 }) {
-  const [edit, setEdit] = useState<{
+  const editable = canEditGoal(goal.state);
+  const [draft, setEdit] = useState<{
     index: number;
     text: string;
     revision: number;
-    rules: readonly string[];
-    adding?: boolean;
+    original?: string;
   }>();
+  const edit = editable ? draft : undefined;
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
   const [saved, setSaved] = useState('');
   const [confirmDelete, setConfirmDelete] = useState(false);
-  const editor = useRef<HTMLFormElement>(null);
-  useDismissUnchangedEdit(
-    editor,
-    !!edit &&
-      !edit.adding &&
-      edit.text === edit.rules[edit.index] &&
-      !saving &&
-      !error &&
-      !confirmDelete,
-    () => setEdit(undefined),
-  );
+  const input = useRef<HTMLTextAreaElement>(null);
+  useEffect(() => {
+    if (!edit) return;
+    const frame = requestAnimationFrame(() => input.current?.focus());
+    return () => cancelAnimationFrame(frame);
+  }, [edit?.index]);
   const rows = useRef<HTMLOListElement>(null);
   const addButton = useRef<HTMLButtonElement>(null);
   function finish(index: number) {
     setEdit(undefined);
+    setConfirmDelete(false);
     setError('');
     requestAnimationFrame(() => {
       const trigger = rows.current?.children[index]?.querySelector('button');
@@ -85,7 +88,7 @@ export function GoalRules({
     try {
       const result = deleting
         ? await remove(goal.goalId, edit.index + 1, edit.revision)
-        : edit.adding
+        : edit.original === undefined
           ? await add(goal.goalId, edit.text.trim(), edit.revision)
           : await save(goal.goalId, edit.index + 1, edit.text.trim(), edit.revision);
       onSaved(result);
@@ -94,7 +97,6 @@ export function GoalRules({
         deliveryWarning(result) ||
           t(deleting ? 'desktop.goal.ruleDeleted' : 'desktop.goal.ruleSaved'),
       );
-      setConfirmDelete(false);
     } catch (cause) {
       setError(
         cause instanceof Error && cause.message === 'conflict'
@@ -112,102 +114,34 @@ export function GoalRules({
         <p className="goal-detail-empty">{t('desktop.goal.noRules')}</p>
       )}
       <ol ref={rows} className="goal-rule-list">
-        {(edit?.rules ?? goal.rules).map((rule, index) => (
+        {goal.rules.map((rule, index) => (
           <li key={index}>
             <span className="goal-rule-number" aria-hidden="true">
               {String(index + 1).padStart(2, '0')}
             </span>
-            {edit?.index === index ? (
-              <form
-                ref={editor}
-                className="goal-rule-editor"
-                onKeyDown={(event) => {
-                  if (event.key === 'Escape' && !saving && !event.nativeEvent.isComposing) {
-                    event.preventDefault();
-                    event.stopPropagation();
-                    finish(index);
-                  }
-                }}
-                onSubmit={(event) => {
-                  event.preventDefault();
-                  void submit();
+            <span className="goal-rule-text">{rule}</span>
+            {editable && (
+              <button
+                type="button"
+                className="icon-button goal-rule-edit"
+                aria-label={t('desktop.goal.editRule', {
+                  number: String(index + 1),
+                  rule: String(rule),
+                })}
+                onClick={() => {
+                  setEdit({ index, text: rule, revision: goal.revision, original: rule });
+                  setError('');
+                  setSaved('');
+                  setConfirmDelete(false);
                 }}
               >
-                <TextArea
-                  aria-label={t('desktop.goal.rules') + ' ' + (index + 1)}
-                  placeholder={t('desktop.goal.rulePrompt')}
-                  variant="secondary"
-                  fullWidth
-                  autoFocus
-                  rows={3}
-                  value={edit.text}
-                  disabled={saving}
-                  onChange={(event) => setEdit({ ...edit, text: event.target.value })}
-                />
-                {error && <FeedbackToast tone="danger">{error}</FeedbackToast>}
-                <div className="goal-rule-actions">
-                  {!edit.adding && (
-                    <button
-                      type="button"
-                      className="pill goal-rule-delete"
-                      disabled={saving || !!error}
-                      onClick={() => {
-                        if (confirmDelete) void submit(true);
-                        else setConfirmDelete(true);
-                      }}
-                    >
-                      {confirmDelete
-                        ? t('desktop.goal.confirmRuleDelete')
-                        : t('desktop.action.delete')}
-                    </button>
-                  )}
-                  <button
-                    type="button"
-                    className="pill"
-                    disabled={saving}
-                    onClick={() => finish(index)}
-                  >
-                    {t('desktop.action.cancel')}
-                  </button>
-                  <button
-                    type="submit"
-                    className="pill primary"
-                    disabled={saving || !!error || !edit.text.trim() || edit.text.trim() === rule}
-                  >
-                    {saving ? (
-                      <LoadingLabel>{t('desktop.action.saving')}</LoadingLabel>
-                    ) : (
-                      t('desktop.action.save')
-                    )}
-                  </button>
-                </div>
-              </form>
-            ) : (
-              <>
-                <span className="goal-rule-text">{rule}</span>
-                <button
-                  type="button"
-                  className="icon-button goal-rule-edit"
-                  disabled={!!edit}
-                  aria-label={t('desktop.goal.editRule', {
-                    number: String(index + 1),
-                    rule: String(rule),
-                  })}
-                  onClick={() => {
-                    setEdit({ index, text: rule, revision: goal.revision, rules: goal.rules });
-                    setError('');
-                    setSaved('');
-                    setConfirmDelete(false);
-                  }}
-                >
-                  <Icon name="edit" />
-                </button>
-              </>
+                <Icon name="edit" />
+              </button>
             )}
           </li>
         ))}
       </ol>
-      {!edit && (
+      {editable && (
         <button
           type="button"
           className="goal-add-task"
@@ -217,8 +151,6 @@ export function GoalRules({
               index: goal.rules.length,
               text: '',
               revision: goal.revision,
-              rules: [...goal.rules, ''],
-              adding: true,
             });
             setError('');
             setSaved('');
@@ -229,12 +161,97 @@ export function GoalRules({
           {t('desktop.goal.addRule')}
         </button>
       )}
+      <OverlayPresence>
+        {edit && (
+          <Drawer
+            placement="center"
+            className="prd-dialog goal-rule-dialog"
+            title={
+              edit.original === undefined
+                ? t('desktop.goal.addRule')
+                : t('desktop.goal.editRuleTitle', { number: String(edit.index + 1) })
+            }
+            focusTitleOnOpen={false}
+            onClose={() => {
+              if (!saving) finish(edit.index);
+            }}
+          >
+            <form
+              className="goal-rule-editor"
+              onKeyDown={(event) => {
+                if (event.key === 'Escape' && !saving && !event.nativeEvent.isComposing) {
+                  event.preventDefault();
+                  event.stopPropagation();
+                  finish(edit.index);
+                }
+              }}
+              onSubmit={(event) => {
+                event.preventDefault();
+                void submit();
+              }}
+            >
+              <TextArea
+                aria-label={t('desktop.goal.rules') + ' ' + (edit.index + 1)}
+                placeholder={t('desktop.goal.rulePrompt')}
+                variant="secondary"
+                fullWidth
+                ref={input}
+                rows={7}
+                value={edit.text}
+                disabled={saving}
+                onChange={(event) => setEdit({ ...edit, text: event.target.value })}
+              />
+              {error && <FeedbackToast tone="danger">{error}</FeedbackToast>}
+              <div className="goal-rule-actions">
+                {edit.original !== undefined && (
+                  <button
+                    type="button"
+                    className="pill goal-rule-delete"
+                    disabled={saving || !!error}
+                    onClick={() => {
+                      if (confirmDelete) void submit(true);
+                      else setConfirmDelete(true);
+                    }}
+                  >
+                    {confirmDelete
+                      ? t('desktop.goal.confirmRuleDelete')
+                      : t('desktop.action.delete')}
+                  </button>
+                )}
+                <button
+                  type="button"
+                  className="pill"
+                  disabled={saving}
+                  onClick={() => finish(edit.index)}
+                >
+                  {t('desktop.action.cancel')}
+                </button>
+                <button
+                  type="submit"
+                  className="pill primary"
+                  disabled={
+                    saving || !!error || !edit.text.trim() || edit.text.trim() === edit.original
+                  }
+                >
+                  {saving ? (
+                    <LoadingLabel>{t('desktop.action.saving')}</LoadingLabel>
+                  ) : (
+                    t('desktop.action.save')
+                  )}
+                </button>
+              </div>
+            </form>
+          </Drawer>
+        )}
+      </OverlayPresence>
       <FeedbackToast>{saved}</FeedbackToast>
     </section>
   );
 }
 
 export function GoalTaskPreviewList({
+  inline = false,
+  selectedId,
   onComplete,
   onAdd,
   agentName,
@@ -248,6 +265,8 @@ export function GoalTaskPreviewList({
   onSelectTask,
   restoreTask,
 }: {
+  inline?: boolean;
+  selectedId?: string;
   onAdd?: () => void;
   onComplete?: (task: Task) => void;
   agentName: string;
@@ -289,14 +308,16 @@ export function GoalTaskPreviewList({
 
   return (
     <section ref={sectionRef} className="goal-detail-tasks" aria-label={t('desktop.task.title')}>
-      <div className="goal-section-heading">
-        <h3>{t('desktop.task.title')}</h3>
-        {counts && total !== undefined && total > 0 && (
-          <span>
-            {done} / {total} {t('desktop.task.completed')}
-          </span>
-        )}
-      </div>
+      {!inline && (
+        <div className="goal-section-heading">
+          <h3>{t('desktop.task.title')}</h3>
+          {counts && total !== undefined && total > 0 && (
+            <span>
+              {done} / {total} {t('desktop.task.completed')}
+            </span>
+          )}
+        </div>
+      )}
       {loading && tasks.length === 0 ? (
         <p role="status">
           <LoadingLabel>{t('settings.App.loading')}</LoadingLabel>
@@ -306,7 +327,7 @@ export function GoalTaskPreviewList({
           {t('desktop.items.reload')}
         </button>
       ) : !tasks.length ? (
-        !onAdd && <p className="goal-detail-empty">{t('desktop.task.empty')}</p>
+        !inline && !onAdd && <p className="goal-detail-empty">{t('desktop.task.empty')}</p>
       ) : (
         <ul className="goal-detail-task-list">
           {ordered.map((task) => {
@@ -325,23 +346,28 @@ export function GoalTaskPreviewList({
                     <span />
                   </button>
                 ) : (
-                  onComplete && (
+                  inline && (
                     <span aria-hidden="true" className="goal-complete is-static">
-                      <Icon
-                        name={
-                          task.state === 'awaiting_confirmation'
-                            ? 'clock'
-                            : task.state === 'done'
-                              ? 'check'
-                              : 'close'
-                        }
-                      />
+                      {task.state === 'open' || task.state === 'in_progress' ? (
+                        <span />
+                      ) : (
+                        <Icon
+                          name={
+                            task.state === 'awaiting_confirmation'
+                              ? 'clock'
+                              : task.state === 'done'
+                                ? 'check'
+                                : 'close'
+                          }
+                        />
+                      )}
                     </span>
                   )
                 )}
                 <button
                   type="button"
                   className="goal-task-row tab-card"
+                  aria-current={selectedId === task.taskId || undefined}
                   data-goal-task-row={task.taskId}
                   data-state={task.state}
                   onClick={() => {
@@ -356,7 +382,7 @@ export function GoalTaskPreviewList({
                       <TaskStatusChip state={task.state} waiting={waiting} />
                     </span>
                     <span className="goal-task-row-title">
-                      {urgency.label && !onComplete && (
+                      {urgency.label && !inline && (
                         <span
                           className={`task-urgency task-urgency-${urgency.tone}`}
                           data-ui-tooltip={urgency.label}
@@ -365,15 +391,12 @@ export function GoalTaskPreviewList({
                         />
                       )}
                       {task.title}
-                      {onComplete &&
-                        task.dueAt &&
-                        task.state !== 'done' &&
-                        task.state !== 'closed' && (
-                          <time dateTime={task.dueAt} data-ui-tooltip={urgency.label}>
-                            {formatDayDividerLabel(new Date(task.dueAt))}{' '}
-                            {formatUpdateClock(task.dueAt)}
-                          </time>
-                        )}
+                      {inline && task.dueAt && task.state !== 'done' && task.state !== 'closed' && (
+                        <time dateTime={task.dueAt} data-ui-tooltip={urgency.label}>
+                          {formatDayDividerLabel(new Date(task.dueAt))}{' '}
+                          {formatUpdateClock(task.dueAt)}
+                        </time>
+                      )}
                     </span>
                     {progressPreview && (
                       <span className="goal-task-progress">{progressPreview}</span>
@@ -424,12 +447,14 @@ export function GoalTaskPreviewList({
 }
 
 export function GoalTasks({
+  readOnly,
   agentName,
   counts,
   tasks,
   actions,
   onChanged,
 }: {
+  readOnly: boolean;
   tasks: readonly Task[];
   actions: TaskActions;
   agentName: string;
@@ -458,7 +483,7 @@ export function GoalTasks({
           <button
             className="pill"
             type="button"
-            disabled={!!editing}
+            disabled={readOnly || !!editing}
             onClick={() => {
               setEditing('new');
               setFeedback('');
@@ -468,7 +493,7 @@ export function GoalTasks({
           </button>
         </div>
       </div>
-      {editing && (
+      {!readOnly && editing && (
         <TaskEditor
           agentName={agentName}
           key={editing === 'new' ? 'new' : editing.taskId}
@@ -548,6 +573,11 @@ export function GoalTasks({
                 <div className="goal-task-detail">
                   {task.state === 'awaiting_confirmation' && (
                     <TaskConfirmationPanel
+                      readOnly={readOnly}
+                      onExpired={() => {
+                        setFeedback(t('desktop.task.replyExpired'));
+                        onChanged();
+                      }}
                       key={task.confirmation?.confirmationId}
                       task={task}
                       onResolved={(key) => {
@@ -559,7 +589,12 @@ export function GoalTasks({
                   <h4>{t('desktop.task.description')}</h4>
                   <p>{task.description || t('desktop.goal.noDescription')}</p>
                   <h4>{t('desktop.task.criteria')}</h4>
-                  <TaskConditions task={task} actions={actions} onSaved={changed} />
+                  <TaskConditions
+                    readOnly={readOnly}
+                    task={task}
+                    actions={actions}
+                    onSaved={changed}
+                  />
                   <h4>{t('desktop.task.dependencies')}</h4>
                   {task.dependsOn.length ? (
                     <ul>
@@ -579,7 +614,7 @@ export function GoalTasks({
                   <button
                     type="button"
                     className="pill"
-                    disabled={!!editing || task.state === 'awaiting_confirmation'}
+                    disabled={readOnly || !!editing || task.state === 'awaiting_confirmation'}
                     onClick={() => {
                       setEditing(task);
                       setFeedback('');

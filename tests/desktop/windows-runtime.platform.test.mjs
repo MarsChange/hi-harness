@@ -280,6 +280,37 @@ test('Windows client bridge forwards Runtime, approval, task and Goal draft requ
     cookie: 'hh_desktop_session=' + Buffer.from(json).toString('base64url'),
     'x-hh-identity': createHash('sha256').update(json).digest('hex'),
   };
+  const turnId = 'a1234567-1234-4123-8123-123456789abc';
+  const cancelRoute = '/v1/conversations/side-1/turns/' + turnId + '/cancel';
+  const client = createChatClient({
+    async request(route, method, body) {
+      const response = await fetch(origin + '/hh-api' + route, {
+        method,
+        headers: { ...headers, 'content-type': 'application/json' },
+        body: JSON.stringify(body),
+      });
+      assert.equal(response.status, 200, route);
+      return response.json();
+    },
+  });
+  t.after(() => client.close());
+  assert.deepEqual(await client.cancelTurn('side-1', turnId), {
+    route: cancelRoute,
+    method: 'POST',
+  });
+  for (const [method, route] of [
+    ['GET', cancelRoute],
+    ['POST', cancelRoute + '?extra=1'],
+    ['POST', cancelRoute + '/extra'],
+    ['POST', cancelRoute.replace(turnId, 'bad-id')],
+  ]) {
+    const rejected = await fetch(origin + '/hh-api' + route, {
+      method,
+      headers: { ...headers, 'content-type': 'application/json' },
+      ...(method === 'POST' ? { body: '{}' } : {}),
+    });
+    assert.equal(rejected.status, 403, route);
+  }
   const fileAction = (path, source) =>
     fetch(
       origin +

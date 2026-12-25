@@ -50,6 +50,11 @@
   max-height: 3lh;
   overflow: auto;
 }
+.goal-page-detail-head h2 button,
+.goal-workspace
+  button:is(.goal-complete, .workspace-source, .goal-add-task, .workspace-return):enabled {
+  cursor: pointer;
+}
 .goal-page-detail-head h2 button {
   color: inherit;
   text-align: start;
@@ -71,25 +76,41 @@
   opacity: 1;
 }
 .goal-workspace {
+  container: workspace / inline-size;
   position: relative;
   display: grid;
-  gap: clamp(22px, 3%, 38px);
+  column-gap: clamp(22px, 3%, 38px);
   flex: 1 1 0;
   min-height: 0;
   grid-template-columns: minmax(0, 1fr);
-  grid-template-rows: minmax(0, 1fr);
+  grid-template-rows: auto minmax(0, 1fr);
+}
+.goal-workspace > .goal-work {
+  grid-area: 2 / 1;
+}
+.goal-workspace > :is(.goal-progress-pane, .goal-side) {
+  grid-area: 1 / 2 / -1;
+}
+/* When progress is a tab, the tab strip belongs to the entire workspace. */
+.goal-workspace[data-progress-tab] > .goal-tab-line {
+  grid-column: 1 / -1;
+}
+.goal-workspace[data-progress-tab] > .goal-side {
+  grid-row: 2;
 }
 .goal-workspace[data-split] {
   grid-template-columns: minmax(0, 1fr) minmax(295px, 36%);
 }
-.goal-workspace > .goal-activity,
+.goal-workspace > .goal-progress-pane,
+.goal-workspace > .goal-side,
 .goal-work {
   overflow-y: auto;
   min-height: 0;
   padding: 0 0 28px;
   overflow-wrap: anywhere;
 }
-.goal-workspace > .goal-activity {
+.goal-workspace > .goal-progress-pane,
+.goal-workspace[data-split] > .goal-side {
   border-inline-start: var(--hh-divider-width) solid var(--line);
   padding-inline-start: clamp(22px, 2.1vw, 34px);
 }
@@ -251,15 +272,13 @@
 }
 .goal-tab-line {
   display: flex;
+  min-width: 0;
   align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  flex: none;
   border-bottom: var(--hh-divider-width) solid var(--line);
 }
 .goal-tabs {
   display: flex;
-  gap: clamp(14px, 2vw, 28px);
+  column-gap: clamp(14px, 2vw, 28px);
   min-width: 0;
   overflow-x: auto;
   scrollbar-width: none;
@@ -525,7 +544,8 @@
   font-weight: 400;
   color: var(--muted);
   font-size: 12px;
-  margin-inline-start: 9px;
+  font-variant-numeric: tabular-nums;
+  margin-inline-start: 7px;
 }
 .workspace-item .goal-task-inline-goal {
   display: none;
@@ -558,12 +578,6 @@
   font-weight: 600;
   overflow-wrap: anywhere;
 }
-@media (width<620px) {
-  .goal-tabs small {
-    display: none;
-  }
-}
-
 .workspace-feed h4 {
   margin: 0 0 8px;
   font-size: 13px;
@@ -620,6 +634,10 @@
   font-size: 14px;
   margin-inline-end: 60px;
   min-height: 21px;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
 }
 .workspace-feed .progress-open > span {
   margin-top: 5px;
@@ -695,7 +713,7 @@ button.workspace-source:hover,
   border: 1px solid color-mix(in srgb, var(--muted) 65%, transparent);
   border-radius: 5px;
 }
-.goal-complete:hover span {
+button.goal-complete:hover span {
   border-color: var(--accent);
   background: color-mix(in srgb, var(--accent) 8%, transparent);
 }
@@ -809,14 +827,8 @@ button.workspace-source:hover,
 }
 .goal-workspace .goal-task-panel .schedules-list {
   border: 0;
-  padding: 12px 0 0;
+  padding: 0;
   gap: 4px;
-  margin: 0;
-}
-.goal-workspace .goal-task-panel .goal-schedules > h3 {
-  font-size: 13px;
-  font-weight: 500;
-  color: var(--muted);
   margin: 0;
 }
 .goal-workspace .schedules-list .schedule-group {
@@ -876,4 +888,88 @@ button.workspace-source:hover,
   margin: 18px 0;
   font-size: 13px;
   color: var(--muted);
+}
+
+.goal-tabs .unread-dot {
+  vertical-align: top;
+  margin: 2px 0 0 4px;
+}
+.goal-tabs button {
+  flex: none;
+  cursor: pointer;
+}
+.goal-workspace[data-detail][data-split] {
+  grid-template-columns: minmax(0, 1fr) max(320px, 45%);
+}
+.goal-workspace > .goal-side {
+  min-width: 0;
+  padding-block: 10px 16px;
+  overscroll-behavior: contain;
+}
+.goal-workspace[data-detail]:not([data-split]) {
+  grid-template-rows: auto minmax(0, 1fr) fit-content(50%);
+  row-gap: 0;
+}
+.goal-workspace[data-detail]:not([data-split]) .goal-work {
+  display: contents;
+}
+.goal-workspace[data-detail]:not([data-split]) .goal-conversation {
+  grid-row: 3;
+  max-height: none;
+}
+.goal-workspace[data-detail]:not([data-split]) .goal-side {
+  grid-area: 2 / 1;
+}
+.goal-workspace .goal-item-line:has([aria-current='true']),
+.goal-workspace .schedule-item > button[aria-current='true'] {
+  background: color-mix(in srgb, var(--blue) 9%, transparent);
+  border-radius: 10px;
+}
+.goal-workspace :is(.goal-task-row, .schedule-item > button):enabled {
+  cursor: pointer;
+}
+
+.goal-tab-short {
+  display: none;
+}
+@container workspace (width < 1050px) {
+  .goal-workspace:not([data-progress-tab]) .goal-tabs {
+    column-gap: 16px;
+  }
+  .goal-workspace:not([data-progress-tab]) .goal-tabs:lang(en) button {
+    font-size: 13px;
+  }
+  .goal-tabs:lang(en) .goal-tab-suffix {
+    display: none;
+  }
+}
+@container workspace (width < 620px) {
+  .goal-tabs {
+    column-gap: clamp(10px, 3cqi, 16px);
+  }
+  .goal-tabs small {
+    margin-inline-start: 5px;
+  }
+  .goal-tabs:lang(en) button {
+    font-size: 13px;
+  }
+}
+@container workspace (width < 470px) {
+  .goal-tabs button {
+    font-size: 14px;
+  }
+  .goal-tabs:lang(en) .goal-tab-full {
+    display: none;
+  }
+  .goal-tabs:lang(en) .goal-tab-short {
+    display: inline;
+  }
+}
+@container workspace (width < 390px) {
+  .goal-tab-suffix {
+    display: none;
+  }
+  .goal-tabs {
+    column-gap: 9px;
+  }
 }

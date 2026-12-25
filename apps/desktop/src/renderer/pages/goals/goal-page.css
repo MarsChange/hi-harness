@@ -846,3 +846,25 @@ dialog.drawer.content-dialog.goal-new-dialog[open] {
   width: 15px;
   height: 15px;
 }
+
+dialog.drawer.content-dialog.goal-rule-dialog[open] {
+  width: min(560px, var(--hh-dialog-available-width));
+  height: fit-content;
+  overflow-y: auto;
+}
+.content-dialog.goal-rule-dialog > .detail-panel {
+  height: auto;
+  padding: 22px 24px;
+}
+.goal-rule-dialog .detail-head {
+  margin-bottom: 16px;
+}
+.goal-rule-dialog .goal-rule-editor textarea {
+  width: 100%;
+  max-height: 48dvh;
+  resize: vertical;
+}
+.goal-rule-dialog .goal-rule-actions {
+  flex-wrap: wrap;
+  margin-top: 18px;
+}

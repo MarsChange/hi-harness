@@ -1,9 +1,90 @@
 import { useEffect, useRef, useState } from 'react';
 import type { Schedule, GoalScheduleRun } from '@hi-harness/contracts';
-import { t } from '../../i18n/locale.js';
+import { desktopLanguage, t } from '../../i18n/locale.js';
+import { failureMessages } from '../../i18n/runtime-failures.js';
+import { Icon } from '../../ui/components.js';
+import { ScrollLoader } from '../../ui/scroll-loader.js';
+import { defaultScheduleLabel, runInstruction, scheduleRunDuration } from './schedule-status.js';
 import { client } from '../../host/chat-client.js';
 import { LoadingLabel } from '../../ui/loading.js';
 import './schedule-runs.css';
+
+function RunDetails({ run, started }: { run: GoalScheduleRun; started: string | undefined }) {
+  const duration =
+    run.startedAt && run.endedAt
+      ? scheduleRunDuration(Date.parse(run.endedAt) - Date.parse(run.startedAt), desktopLanguage())
+      : undefined;
+  const instruction = run.input && runInstruction(run.input, run.plannedAt);
+  const label = instruction && defaultScheduleLabel(instruction);
+  return (
+    <div className="schedule-run-body">
+      {started && (
+        <dl>
+          <div>
+            <dt>{t('settings.scheduleRuns.started')}</dt>
+            <dd>
+              <time dateTime={run.startedAt}>{started}</time>
+            </dd>
+          </div>
+          {duration && (
+            <div>
+              <dt>{t('settings.scheduleRuns.elapsed')}</dt>
+              <dd>{duration}</dd>
+            </div>
+          )}
+        </dl>
+      )}
+      {run.failureReason && (
+        <p className="schedule-run-error">
+          {Object.hasOwn(failureMessages, run.failureReason)
+            ? t(failureMessages[run.failureReason])
+            : run.failureReason}
+        </p>
+      )}
+      {run.input && (
+        <>
+          {instruction && (
+            <p className="schedule-run-instruction">{label ? t(label) : instruction}</p>
+          )}
+          <details className="schedule-run-input">
+            <summary>
+              {t('settings.scheduleRuns.input')}
+              <Icon name="chevron" />
+            </summary>
+            <pre>{run.input}</pre>
+          </details>
+        </>
+      )}
+    </div>
+  );
+}
+
+function ScheduleRunRow({
+  run,
+  planned,
+  started,
+}: {
+  run: GoalScheduleRun;
+  planned: string;
+  started: string | undefined;
+}) {
+  const [open, setOpen] = useState(false);
+  const hasDetail = !!(started || run.input || run.failureReason);
+  const heading = (
+    <>
+      <time dateTime={run.plannedAt}>{planned}</time>
+      <span data-state={run.state}>{t(`settings.scheduleRuns.${run.state}`)}</span>
+      {hasDetail && <Icon name="chevron" />}
+    </>
+  );
+  if (!hasDetail) return <div className="schedule-run-heading">{heading}</div>;
+  return (
+    <details className="schedule-run" onToggle={(event) => setOpen(event.currentTarget.open)}>
+      <summary className="schedule-run-heading">{heading}</summary>
+      {open && <RunDetails run={run} started={started} />}
+    </details>
+  );
+}
 
 export function ScheduleRuns({
   active = true,
@@ -21,8 +102,12 @@ export function ScheduleRuns({
   const [request, setRequest] = useState<{ cursor?: string | undefined }>({});
   const [state, setState] = useState<'loading' | 'ready' | 'error'>('loading');
   const last = schedule.lastFiredAt;
+  const head = useRef<{ last: typeof last }>(undefined);
   useEffect(() => {
-    if (!active) return;
+    if (!active) {
+      head.current = undefined;
+      return;
+    }
     let live = true;
     let timer: ReturnType<typeof setTimeout>;
     const loaded = pages.current;
@@ -31,6 +116,8 @@ export function ScheduleRuns({
         for (const cursor of cursors) {
           const page = await client.goalScheduleRuns(schedule.scheduleId, cursor);
           if (!live) return;
+          if (cursor && page.nextCursor === cursor) throw new Error('Run cursor did not advance');
+          if (!cursor) head.current = { last };
           const records = loaded.get(cursor) ?? new Map<string, GoalScheduleRun>();
           for (const run of page.items) records.set(run.plannedAt, run);
           loaded.set(cursor, records);
@@ -51,11 +138,16 @@ export function ScheduleRuns({
         setState('ready');
         if (pending.length) timer = setTimeout(() => void refresh(pending), 5000);
       } catch {
-        if (live) setState('error');
+        if (live) {
+          head.current = undefined;
+          setState('error');
+        }
       }
     }
     setState('loading');
-    void refresh(request.cursor ? [undefined, request.cursor] : [undefined]);
+    const cursors = [request.cursor];
+    if (request.cursor && (!head.current || head.current.last !== last)) cursors.unshift(undefined);
+    void refresh(cursors);
     return () => {
       live = false;
       clearTimeout(timer);
@@ -72,42 +164,14 @@ export function ScheduleRuns({
             {formatTime(last, schedule.timezone)} · {t('settings.scheduleRuns.unconfirmed')}
           </p>
         )}
-      {runs.map((run) => {
-        const duration =
-          run.startedAt && run.endedAt
-            ? Date.parse(run.endedAt) - Date.parse(run.startedAt)
-            : undefined;
-        return (
-          <details key={run.plannedAt}>
-            <summary>
-              <time dateTime={run.plannedAt}>{formatTime(run.plannedAt, schedule.timezone)}</time>
-              <span data-state={run.state}>{t(`settings.scheduleRuns.${run.state}`)}</span>
-            </summary>
-            {run.startedAt && (
-              <p>
-                {t('settings.scheduleRuns.started')} {formatTime(run.startedAt, schedule.timezone)}
-                {duration !== undefined &&
-                  duration >= 0 &&
-                  ' · ' +
-                    t('settings.scheduleRuns.duration', {
-                      seconds: Math.round(duration / 100) / 10,
-                    })}
-              </p>
-            )}
-            {run.failureReason && (
-              <p>
-                <code>{run.failureReason}</code>
-              </p>
-            )}
-            {run.input && (
-              <>
-                <h5>{t('settings.scheduleRuns.input')}</h5>
-                <p>{run.input}</p>
-              </>
-            )}
-          </details>
-        );
-      })}
+      {runs.map((run) => (
+        <ScheduleRunRow
+          key={run.plannedAt}
+          run={run}
+          planned={formatTime(run.plannedAt, schedule.timezone)}
+          started={run.startedAt && formatTime(run.startedAt, schedule.timezone)}
+        />
+      ))}
       {state === 'loading' ? (
         <LoadingLabel>{t('desktop.action.loading')}</LoadingLabel>
       ) : state === 'error' ? (
@@ -118,10 +182,15 @@ export function ScheduleRuns({
           </button>
         </div>
       ) : (
+        active &&
         next && (
-          <button className="pill" onClick={() => setRequest({ cursor: next })}>
-            {t('settings.scheduleRuns.olderRuns')}
-          </button>
+          <ScrollLoader
+            continuous
+            onLoad={() => {
+              setState('loading');
+              setRequest({ cursor: next });
+            }}
+          />
         )
       )}
     </section>

@@ -174,7 +174,10 @@ test(
       feed.items.map((row) => row.goalId),
       [goal.goalId],
     );
-    assert.deepEqual((await chat.goalUpdatesFeedV2({ goalId: 'other-goal' })).items, []);
+    assert.equal(feed.totalCount, 1);
+    const other = await chat.goalUpdatesFeedV2({ goalId: 'other-goal' });
+    assert.deepEqual(other.items, []);
+    assert.equal(other.totalCount, 0);
     await assert.rejects(chat.goalUpdatesFeedV2({ goalId: '' }), { code: 'invalid_input' });
     assert.deepEqual(
       items.map((item) => [item.summary, item.content, item.subject.id, item.actor.type]),

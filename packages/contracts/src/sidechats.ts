@@ -41,6 +41,17 @@ export interface SidechatFolder {
   name: string;
   parentId: string | null;
 }
+/**
+ * Whether the result of a sidechat dispatched from Main Chat got there. It never says that a
+ * desktop notification was delivered or that the user read anything.
+ */
+export type SidechatHandoff =
+  /** No result is recorded in Main Chat. */
+  | { status: 'pending' }
+  /** The result of `turnId` is saved in Main Chat. No report of it is recorded. */
+  | { status: 'received'; turnId: string; receivedAt: string }
+  /** Main Chat also wrote an output that reports the result of `turnId`. */
+  | { status: 'reported'; turnId: string; receivedAt: string; reportedAt: string };
 export interface SidechatSummary {
   conversationId: string;
   canCopy?: true;
@@ -61,6 +72,8 @@ export interface SidechatSummary {
   toolCount?: number;
   patchedFileCount?: number;
   summaryLine?: string;
+  /** Present when Main Chat dispatched this sidechat. May describe a turn before the latest one. */
+  handoff?: SidechatHandoff;
   autoSettled?: boolean;
   settledReason?: 'inactive' | 'spoken_to_main' | 'pr_closed' | 'task_done';
 }

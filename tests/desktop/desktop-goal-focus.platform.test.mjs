@@ -15,7 +15,7 @@ const chrome =
     ? '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome'
     : 'google-chrome');
 
-test('inline goals restore focus and preserve conversation drafts across tabs and widths', async (t) => {
+test('goal workspaces preserve focus, drafts, progress and confirmation details across widths', async (t) => {
   const dir = await mkdtemp(join(tmpdir(), 'hh-goal-focus-'));
   t.after(() => rm(dir, { recursive: true, force: true }));
   await build({
@@ -24,7 +24,10 @@ test('inline goals restore focus and preserve conversation drafts across tabs an
     format: 'iife',
     outfile: join(dir, 'check.js'),
     jsx: 'automatic',
+    loader: { '.svg': 'dataurl', '.md': 'text' },
     define: {
+      'import.meta.hot': 'undefined',
+      'import.meta.env.DEV': 'false',
       __HH_DEFAULT_PET__: await readFile('apps/desktop/public/hh-default-pet/pet.json', 'utf8'),
       'process.env.NODE_ENV': '"development"',
     },
