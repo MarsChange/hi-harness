@@ -18,12 +18,26 @@ import test from 'node:test';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { attachmentMarkdown } from '../../packages/contracts/dist/chat-attachment.js';
 import { readConfig, startRuntimeService } from '../../apps/runtime-service/dist/index.js';
+import { openSqliteStorage } from '../../plugins/storage/sqlite/dist/index.js';
 import { createChatClient } from '../../packages/client-sdk/dist/index.js';
 
 const peer = fileURLToPath(
   new URL('../../packages/harness-adapter/tests/fixtures/acp-agent.mjs', import.meta.url),
 );
-async function startClient(t, root, profiles, harnessInstallations, sessions) {
+const qoderPeer = fileURLToPath(
+  new URL('../../packages/harness-driver-qodercn/tests/fixtures/qodercn.mjs', import.meta.url),
+);
+
+function qoderInstallations(root, scenario = 'ready') {
+  return {
+    discover: async (kind) =>
+      kind === 'qodercn'
+        ? { command: process.execPath, args: [qoderPeer, root, scenario], version: '1.2.3' }
+        : undefined,
+  };
+}
+
+async function startClient(t, root, profiles, harnessInstallations, sessions, initialStorage) {
   const runtimeConfigPath = join(root, 'profiles.json');
   await writeFile(runtimeConfigPath, JSON.stringify({ profiles, sessions }));
   const token = 'acp-test-token-for-local-gateway';
@@ -41,8 +55,8 @@ async function startClient(t, root, profiles, harnessInstallations, sessions) {
       ],
     },
   );
-  const start = () => startRuntimeService(config, { harnessInstallations });
-  let service = await start();
+  const start = (storage) => startRuntimeService(config, { harnessInstallations, storage });
+  let service = await start(initialStorage);
   t.after(async () => {
     await service.stop();
     await rm(root, { recursive: true, force: true });
@@ -650,6 +664,7 @@ test('DSH switches model and reasoning effort in-session, discovers paginated hi
   await t.waitFor(
     async () => {
       const snap = await client.get(conversationId);
+      assert.equal(snap.status, 'succeeded');
       const reply = snap.messages.filter((m) => m.role === 'assistant').at(-1);
       assert.ok(reply);
       const parsed = JSON.parse(reply.text);
@@ -668,6 +683,7 @@ test('DSH switches model and reasoning effort in-session, discovers paginated hi
   await t.waitFor(
     async () => {
       const snap = await client.get(conversationId);
+      assert.equal(snap.status, 'succeeded');
       const replies = snap.messages.filter((m) => m.role === 'assistant');
       assert.equal(replies.length, 2);
       const parsed = JSON.parse(replies[1].text);
@@ -1090,17 +1106,14 @@ test('OpenCode ACP configuration resolves scoped homes and rechecks only the man
   assert.deepEqual(await availability(), { 'managed-acp': 'ready', 'pinned-acp': 'ready' });
 });
 
-test('Qoder CN reuses CLI login, restores Main across restart and isolates side chat options', async (t) => {
+test('Qoder CN reuses CLI login, restores Main from HH history and isolates side chat options', async (t) => {
   const root = await mkdtemp(join(tmpdir(), 'hh-qodercn-chat-'));
   const kind = 'qodercn';
-  const script = fileURLToPath(
-    new URL('../../packages/harness-driver-qodercn/tests/fixtures/qodercn.mjs', import.meta.url),
-  );
   let scenario = 'wait';
   const installations = {
     discover: async (name) =>
       name === kind
-        ? { command: process.execPath, args: [script, root, scenario], version: '1.2.3' }
+        ? { command: process.execPath, args: [qoderPeer, root, scenario], version: '1.2.3' }
         : undefined,
   };
   const client = await startClient(t, root, [{ profileId: kind, kind, cwd: root }], installations, {
@@ -1159,32 +1172,19 @@ test('Qoder CN reuses CLI login, restores Main across restart and isolates side 
     profileId: kind,
     model: { id: 'qfmodel', reasoningEffort: 'low' },
   });
-  assert.notEqual(
-    await send(side.conversationId, 'hello', 'side', 'qfmodel low default'),
-    original,
-  );
+  const sideNative = await send(side.conversationId, 'hello', 'side', 'qfmodel low default');
+  assert.ok(sideNative);
+  assert.notEqual(sideNative, original);
   await client.restart();
-  const resumed = await client.get(main.conversationId);
-  assert.equal(resumed.model.reasoningEffort, 'high');
-  const promptsBeforeResume = (await readFile(join(root, 'prompts.jsonl'), 'utf8'))
-    .trim()
-    .split('\n').length;
-  assert.equal(
-    await send(main.conversationId, 'follow up', 'second', 'dfmodel high default'),
-    original,
+  assert.equal((await client.get(main.conversationId)).model.reasoningEffort, 'high');
+  const second = await send(main.conversationId, 'follow up', 'second', 'dfmodel high default');
+  assert.ok(second);
+  assert.notEqual(second, original);
+  const restoredPrompt = JSON.parse(
+    (await readFile(join(root, 'prompts.jsonl'), 'utf8')).trim().split('\n').at(-1),
   );
-  assert.match(await readFile(join(root, 'methods'), 'utf8'), /session\/resume/);
-  const promptsAfterResume = (await readFile(join(root, 'prompts.jsonl'), 'utf8'))
-    .trim()
-    .split('\n')
-    .map((line) => JSON.parse(line));
-  const resumedPrompt = promptsAfterResume[promptsBeforeResume];
-  assert.ok(resumedPrompt, 'Expected resumed prompt to be recorded');
-  assert.doesNotMatch(
-    resumedPrompt,
-    /This is a new underlying session/,
-    'Resuming an existing native Qoder CN session should omit the new-session history preamble',
-  );
+  assert.match(restoredPrompt, /This is a new underlying session/);
+  assert.match(restoredPrompt, /Check file/);
 
   // Installation status checks while signed in must not invalidate cached credentials or break reuse.
   assert.equal((await client.harnessInstallation(kind)).qodercn, true);
@@ -1207,7 +1207,7 @@ test('Qoder CN reuses CLI login, restores Main across restart and isolates side 
     .trim()
     .split('\n').length;
   const recovered = await send(main.conversationId, 'read receipt', 'read', 'dfmodel high default');
-  assert.notEqual(recovered, original);
+  assert.notEqual(recovered, second);
   assert.equal(await readFile(join(root, 'effects'), 'utf8'), 'once\n');
   const promptsAfterRecovery = (await readFile(join(root, 'prompts.jsonl'), 'utf8'))
     .trim()
@@ -1218,17 +1218,17 @@ test('Qoder CN reuses CLI login, restores Main across restart and isolates side 
     /This is a new underlying session/,
     'Starting a fresh session after unknown_outcome should include restored confirmed history',
   );
-  await client.restart();
   assert.equal(
     await send(main.conversationId, 'continue', 'continue', 'dfmodel high default'),
     recovered,
   );
   await client.restart();
-  await rm(join(root, recovered));
-  await client.send(main.conversationId, 'missing session', 'missing');
+  // Only a side chat needs the previous native session to still exist.
+  await rm(join(root, sideNative));
+  await client.send(side.conversationId, 'missing session', 'missing');
   await t.waitFor(
     async () => {
-      const result = await client.get(main.conversationId);
+      const result = await client.get(side.conversationId);
       assert.equal(result.status, 'failed');
       assert.equal(result.failureReason, 'runtime_session_validation_unavailable');
     },
@@ -1241,18 +1241,182 @@ test('Qoder CN reuses CLI login, restores Main across restart and isolates side 
   assert.equal((await client.profiles(kind))[0].availability, 'unavailable');
 });
 
+for (const [kind, flag, resume] of [
+  ['gemini', '--acp', 'session/load'],
+  ['antigravity', 'acp', 'session/resume'],
+  ['qodercn', undefined, 'session/resume'],
+]) {
+  test(`${kind} side chat distinguishes rejected input, acknowledged cancellation and an unresolved writer across restarts`, async (t) => {
+    const root = await mkdtemp(join(tmpdir(), 'hh-acp-restart-'));
+    const qoder = kind === 'qodercn';
+    const wire = join(root, qoder ? 'methods' : 'acp.methods');
+    const methods = async () => (await readFile(wire, 'utf8')).trim().split('\n');
+    const client = await startClient(
+      t,
+      root,
+      [
+        {
+          profileId: kind,
+          kind,
+          cwd: root,
+          ...(!qoder && { command: process.execPath, commandArgs: [peer, kind, wire, flag] }),
+        },
+      ],
+      qoder ? qoderInstallations(root, 'no-image') : undefined,
+    );
+    const { conversationId } = await client.createHistoryDraft(kind, 'restart');
+    async function turn(text, key, status) {
+      await client.send(conversationId, text, key);
+      return t.waitFor(
+        async () => {
+          const view = await client.get(conversationId);
+          const message = view.messages.find((m) => m.clientMessageId === key);
+          assert.ok(message);
+          assert.equal(view.turnMessageId, message.id);
+          assert.equal(view.status, status);
+          if (status === 'running')
+            assert.ok(
+              view.events.some(({ runId, event }) => runId === view.runId && event.type === 'text'),
+            );
+          return view;
+        },
+        { timeout: 10000 },
+      );
+    }
+    const dir = join(await client.workspace(), '.hh-attachments', 'sample');
+    await mkdir(dir, { recursive: true });
+    const path = join(dir, 'photo.png');
+    await writeFile(path, Buffer.from('89504e470d0a1a0a', 'hex'));
+    const rejected = await turn(
+      attachmentMarkdown({ path, name: 'photo.png', kind: 'image' }),
+      'image',
+      'failed',
+    );
+    assert.equal(rejected.failureReason, 'image_input_unsupported');
+    assert.ok(!(await methods()).includes('session/prompt'));
+    const clean = await turn('inspect-selection', 'text', 'succeeded');
+    assert.ok(clean.nativeSessionId);
+    await client.restart();
+    const restored = await turn('HH_TEST_ACK_CANCEL', 'ack', 'running');
+    assert.equal(restored.nativeSessionId, clean.nativeSessionId);
+    assert.equal((await methods()).filter((method) => method === resume).length, 1);
+    await client.interrupt(conversationId);
+    await t.waitFor(
+      async () => assert.equal((await client.get(conversationId)).status, 'cancelled'),
+      { timeout: 10000 },
+    );
+    await client.restart();
+    const forced = await turn('HH_TEST_DISCONNECT_ON_CANCEL', 'disconnect', 'running');
+    assert.equal(forced.nativeSessionId, clean.nativeSessionId);
+    assert.equal((await methods()).filter((method) => method === resume).length, 2);
+    await client.interrupt(conversationId);
+    await t.waitFor(
+      async () =>
+        assert.equal((await client.get(conversationId)).runs.at(-1).status, 'unknown_outcome'),
+      { timeout: 10000 },
+    );
+    await client.restart();
+    const before = await methods();
+    const blocked = await turn('do not replay', 'blocked', 'failed');
+    assert.equal(blocked.failureReason, 'runtime_connection_lost');
+    assert.equal(blocked.runId, undefined);
+    assert.deepEqual(await methods(), before);
+  });
+}
+
+for (const purpose of ['side chat', 'Main']) {
+  test(`Qoder CN protects ${purpose} after first receipt persistence fails and the writer disconnects`, async (t) => {
+    const root = await mkdtemp(join(tmpdir(), 'hh-qodercn-receipt-'));
+    const kind = 'qodercn';
+    const storage = await openSqliteStorage({ dataRoot: root });
+    const client = await startClient(
+      t,
+      root,
+      [{ profileId: kind, kind, cwd: root }],
+      qoderInstallations(root),
+      { main: { toolNames: [] } },
+      storage,
+    );
+    const side = purpose === 'side chat';
+    const { conversationId } = side
+      ? await client.createHistoryDraft(kind, 'receipt-side')
+      : await client.main(kind);
+    await client.send(conversationId, 'confirmed history', 'confirmed');
+    const original = await t.waitFor(
+      async () => {
+        const snapshot = await client.get(conversationId);
+        assert.equal(snapshot.status, 'succeeded');
+        assert.ok(snapshot.nativeSessionId);
+        return snapshot.nativeSessionId;
+      },
+      { timeout: 10000 },
+    );
+    // Reject just the first receipt transaction, after the native execution was submitted.
+    let failedRunId;
+    const transaction = storage.transaction.bind(storage);
+    t.mock.method(storage, 'transaction', (context, fn, ...args) =>
+      transaction(
+        context,
+        (tx) =>
+          fn({
+            ...tx,
+            async put(collection, row) {
+              if (
+                !failedRunId &&
+                collection === 'conversation-run-index' &&
+                row.value === conversationId
+              ) {
+                failedRunId = row.id;
+                throw new Error('injected receipt failure');
+              }
+              return tx.put(collection, row);
+            },
+          }),
+        ...args,
+      ),
+    );
+    await client.send(conversationId, 'HH_SIMULATE_DISCONNECT', 'write');
+    const failed = await t.waitFor(
+      async () => {
+        const snapshot = await client.get(conversationId);
+        assert.equal(snapshot.status, 'failed');
+        assert.equal(await readFile(join(root, 'effects'), 'utf8'), 'once\n');
+        return snapshot;
+      },
+      { timeout: 10000 },
+    );
+    assert.ok(failedRunId);
+    assert.equal(failed.runId, failedRunId);
+    await client.restart();
+    const methods = await readFile(join(root, 'methods'), 'utf8');
+    await client.send(conversationId, 'follow up', 'follow-up');
+    await t.waitFor(
+      async () => {
+        const snapshot = await client.get(conversationId);
+        const followup = snapshot.messages.find((m) => m.clientMessageId === 'follow-up');
+        assert.ok(followup);
+        assert.equal(snapshot.turnMessageId, followup.id);
+        if (side) {
+          assert.equal(snapshot.status, 'failed');
+          assert.equal(snapshot.failureReason, 'runtime_connection_lost');
+          assert.equal(snapshot.runId, undefined);
+        } else {
+          assert.equal(snapshot.status, 'succeeded');
+          assert.ok(snapshot.nativeSessionId);
+          assert.notEqual(snapshot.nativeSessionId, original);
+        }
+      },
+      { timeout: 10000 },
+    );
+    if (side) assert.equal(await readFile(join(root, 'methods'), 'utf8'), methods);
+    assert.equal(await readFile(join(root, 'effects'), 'utf8'), 'once\n');
+  });
+}
+
 test('Qoder CN side chat blocks persisted unknown_outcome after restart while clean side chats still resume', async (t) => {
   const root = await mkdtemp(join(tmpdir(), 'hh-qodercn-sidechat-'));
   const kind = 'qodercn';
-  const script = fileURLToPath(
-    new URL('../../packages/harness-driver-qodercn/tests/fixtures/qodercn.mjs', import.meta.url),
-  );
-  const installations = {
-    discover: async (name) =>
-      name === kind
-        ? { command: process.execPath, args: [script, root, 'ready'], version: '1.2.3' }
-        : undefined,
-  };
+  const installations = qoderInstallations(root);
   const client = await startClient(t, root, [{ profileId: kind, kind, cwd: root }], installations);
   async function sendAndWait(id, text, key) {
     const replies = (s) => s.messages.filter((m) => m.role === 'assistant');
@@ -1325,15 +1489,7 @@ test(
   async (t) => {
     const root = await mkdtemp(join(tmpdir(), 'hh-qodercn-cancel-'));
     const kind = 'qodercn';
-    const script = fileURLToPath(
-      new URL('../../packages/harness-driver-qodercn/tests/fixtures/qodercn.mjs', import.meta.url),
-    );
-    const installations = {
-      discover: async (name) =>
-        name === kind
-          ? { command: process.execPath, args: [script, root, 'ready'], version: '1.2.3' }
-          : undefined,
-    };
+    const installations = qoderInstallations(root);
     const client = await startClient(
       t,
       root,
@@ -1417,15 +1573,7 @@ test(
 test('Qoder CN completes a Goal rename, progress update, and achievement flow', async (t) => {
   const root = await mkdtemp(join(tmpdir(), 'hh-qodercn-goal-'));
   const kind = 'qodercn';
-  const script = fileURLToPath(
-    new URL('../../packages/harness-driver-qodercn/tests/fixtures/qodercn.mjs', import.meta.url),
-  );
-  const installations = {
-    discover: async (name) =>
-      name === kind
-        ? { command: process.execPath, args: [script, root, 'ready'], version: '1.2.3' }
-        : undefined,
-  };
+  const installations = qoderInstallations(root);
   const client = await startClient(t, root, [{ profileId: kind, kind, cwd: root }], installations, {
     goal: { toolNames: ['goals_edit', 'goals_publish_progress'] },
   });
@@ -1464,7 +1612,7 @@ test('Qoder CN completes a Goal rename, progress update, and achievement flow', 
 
   // 1. Rename Goal via goals_edit.
   const renamedTitle = 'Verified Qoder CN Goal';
-  await runGoalTool(
+  const first = await runGoalTool(
     'goals_edit',
     { goalId: goal.goalId, expectedRevision: goal.revision, patch: { title: renamedTitle } },
     'goal-rename',
@@ -1474,7 +1622,8 @@ test('Qoder CN completes a Goal rename, progress update, and achievement flow', 
   assert.ok(renamed.revision > goal.revision);
 
   // 2. Publish a progress update via goals_publish_progress.
-  await runGoalTool(
+  await client.restart();
+  const second = await runGoalTool(
     'goals_publish_progress',
     {
       goalId: goal.goalId,
@@ -1484,6 +1633,9 @@ test('Qoder CN completes a Goal rename, progress update, and achievement flow', 
     },
     'goal-progress',
   );
+
+  assert.ok(first.nativeSessionId && second.nativeSessionId);
+  assert.notEqual(second.nativeSessionId, first.nativeSessionId);
 
   // 3. Complete / achieve the Goal via goals_edit.
   const beforeFinish = await client.goal(goal.goalId);

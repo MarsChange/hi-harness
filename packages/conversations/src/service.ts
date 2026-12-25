@@ -3,6 +3,7 @@ import { extractAttachmentLinks } from '@hi-harness/contracts/chat-attachment';
 import { forkTranscript, requireSidechatOwner } from './sidechat-fork.js';
 import { indexTranscriptMessage } from './session-transcript.js';
 import { rowOutputMessages } from './output-context.js';
+import { executionRunId } from '@hi-harness/execution';
 import { conversationMessageKey } from '@hi-harness/storage';
 import { attentionInput } from './attention-input.js';
 import { recoveryHistory } from './recovery-history.js';
@@ -55,6 +56,7 @@ import type {
 } from './api.js';
 import type {
   ConversationDependencies,
+  ConversationRunRequest,
   ConversationRunUpdate,
   SidechatTitleInput,
 } from './ports.js';
@@ -1386,6 +1388,7 @@ export function createManagedConversationService(
     let runtimeProfileId: string | undefined;
     let scene = 'conversation.prepare';
     let requestPersisted = Boolean(work.view.runId);
+    let dispatched: ConversationRunRequest | undefined;
     let cancelPreparation!: () => void;
     const preparationCancelled = new Promise<never>((_, reject) => {
       cancelPreparation = () => reject(cancelledPreparation);
@@ -1803,6 +1806,7 @@ export function createManagedConversationService(
       }
       timing.stop();
       scene = work.view.runId ? 'conversation.reconcile' : 'conversation.dispatch';
+      if (!work.view.runId) dispatched = request;
       let result = work.view.runId
         ? await execution.reconcile(work.origin, work.view.runId)
         : await execution.submit(work.origin, request);
@@ -1850,7 +1854,15 @@ export function createManagedConversationService(
           return;
         }
         if (current.requestRef && !(error instanceof ConversationPreparationError)) {
-          await settleUnconfirmed(state, current);
+          // The native ledger commits before dispatch. A failed first receipt must still
+          // identify its writer, but a failure before submission has no run to reconcile.
+          let runId = current.view.runId;
+          if (!runId && dispatched) {
+            const id = executionRunId(work.origin, dispatched.owner, dispatched.requestKey);
+            const [run] = await state.tx.getConversationRuns([id]);
+            if (run?.value.conversationId === conversationId) runId = id;
+          }
+          await settleUnconfirmed(state, current, unconfirmedExecution, runId);
           return;
         }
         current.phase = 'settled';

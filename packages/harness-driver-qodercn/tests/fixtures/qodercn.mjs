@@ -7,6 +7,7 @@ const [root, scenario, ...args] = process.argv.slice(2);
 const auth = join(root, 'signed-in');
 const signedIn = () =>
   scenario === 'ready' ||
+  scenario === 'no-image' ||
   scenario === 'v2' ||
   scenario === 'rpc-error' ||
   scenario === 'quota-403' ||
@@ -58,7 +59,7 @@ for await (const line of createInterface({ input: process.stdin })) {
         agentCapabilities: {
           sessionCapabilities: { resume: {}, close: {}, delete: {} },
           mcpCapabilities: { http: true },
-          promptCapabilities: { image: true },
+          promptCapabilities: { image: scenario !== 'no-image' },
         },
       },
     });
@@ -133,7 +134,8 @@ for await (const line of createInterface({ input: process.stdin })) {
     const input = textBlocks.at(-1);
     appendFileSync(join(root, 'prompts.jsonl'), JSON.stringify(textBlocks.join('\n')) + '\n');
     const link = params.prompt.find((b) => b.type === 'resource_link');
-    const mcpMatch = /CALL_MCP:([a-zA-Z0-9_]+):(\{[^\n]*\})/.exec(input);
+    // Restored HH history can contain older tool requests before the current turn.
+    const mcpMatch = [...input.matchAll(/CALL_MCP:([a-zA-Z0-9_]+):(\{[^\n]*\})/g)].at(-1);
     if (input.includes('HH_SIMULATE_DISCONNECT')) {
       appendFileSync(join(root, 'effects'), 'once\n');
       process.exit(1);
@@ -178,7 +180,7 @@ for await (const line of createInterface({ input: process.stdin })) {
       send({ id, error: { code: 404, message: 'Model not found' } });
     } else if (input === 'FAIL_CONTEXT') {
       send({ id, error: { code: -32000, message: 'Input exceeds context token limit' } });
-    } else if (input === 'STREAM') text('partial');
+    } else if (input === 'STREAM' || input.includes('HH_TEST_ACK_CANCEL')) text('partial');
     else if (input === 'MARK' || input === 'DISCONNECT') {
       pending = input;
       send({

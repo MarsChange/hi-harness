@@ -3,6 +3,10 @@ import { createInterface } from 'node:readline';
 
 const start = new Map();
 const unresponsive = new Set();
+const disconnectOnCancel = new Set();
+const requestLog = process.argv[3]?.endsWith('.methods')
+  ? process.argv[3]
+  : process.env.ACP_FIXTURE_REQUEST_LOG;
 const cancelWithError = new Set();
 const modelBySession = new Map();
 const effortBySession = new Map();
@@ -78,8 +82,7 @@ function configuration(sessionId) {
 }
 for await (const line of createInterface({ input: process.stdin })) {
   const { id, method, params, result } = JSON.parse(line);
-  if (method && process.env.ACP_FIXTURE_REQUEST_LOG)
-    appendFileSync(process.env.ACP_FIXTURE_REQUEST_LOG, method + '\n');
+  if (method && requestLog) appendFileSync(requestLog, method + '\n');
   if (method === 'initialize') {
     compaction = !!params.clientCapabilities?.session?.compaction;
     send({
@@ -97,8 +100,9 @@ for await (const line of createInterface({ input: process.stdin })) {
             audio: false,
             embeddedContext: false,
           },
+          ...(peerName === 'gemini' && { loadSession: true }),
           sessionCapabilities: {
-            resume: {},
+            ...(peerName !== 'gemini' && { resume: {} }),
             close: {},
             list: {},
             ...(peerName === 'OpenCode' && { fork: {} }),
@@ -144,7 +148,9 @@ for await (const line of createInterface({ input: process.stdin })) {
         },
       });
     }
-  } else if (method === 'session/resume') {
+  } else if (method === 'session/set_mode' && ['gemini', 'antigravity'].includes(peerName)) {
+    send({ id, result: {} });
+  } else if (method === 'session/resume' || (peerName === 'gemini' && method === 'session/load')) {
     servers.set(params.sessionId, params.mcpServers?.[0]);
     send({ id, result: { configOptions: configuration(params.sessionId) } });
   } else if (method === 'session/close') {
@@ -397,6 +403,11 @@ for await (const line of createInterface({ input: process.stdin })) {
               : 'Fixture response',
       },
     });
+    if (input.includes('HH_TEST_DISCONNECT_ON_CANCEL')) {
+      disconnectOnCancel.add(sessionId);
+      continue;
+    }
+    if (input.includes('HH_TEST_ACK_CANCEL')) continue;
     if (input === 'ignore-cancel') unresponsive.add(sessionId);
     if (input === 'wait-cancel-error') {
       cancelWithError.add(sessionId);
@@ -442,6 +453,7 @@ for await (const line of createInterface({ input: process.stdin })) {
       },
     });
   } else if (method === 'session/cancel') {
+    if (disconnectOnCancel.has(params.sessionId)) process.exit(1);
     if (unresponsive.has(params.sessionId)) continue;
     const promptId = start.get(params.sessionId);
     if (cancelWithError.delete(params.sessionId))

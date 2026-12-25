@@ -31,7 +31,9 @@ See the [v1.2.0 driver list](https://github.com/hi-harness/hi-harness/blob/v1.2.
 
 Development builds include `packages/harness-driver-qodercn`. The Runtime looks for `qodercn` or `qoderclicn` and verifies the Qoder CN ACP peer. Only the local owner of a private, single-account Runtime can use the host CLI login.
 
-Each active chat has its own ACP process. A model change starts a new process with the selected model and resumes the existing native session. CLI 1.2.3 exposes different reasoning levels per model. For other versions, the initial catalog shows the reasoning levels the CLI reports for its default model. The Runtime checks the selected level before dispatch. A disconnected turn can have an unknown outcome. The Runtime does not replay it automatically. If an unresolved run still holds the original session, a new Main Chat message starts a new session from confirmed history.
+Each active chat has its own ACP process. A model change starts a new process with the selected model and resumes the existing native session. CLI 1.2.3 exposes different reasoning levels per model. For other versions, the initial catalog shows the reasoning levels the CLI reports for its default model. The Runtime checks the selected level before dispatch.
+
+After a Runtime restart, Main Chat and Goal conversations start new native sessions and restore context from confirmed hi harness history. Side chats resume their previous native session. If a disconnect leaves a turn unconfirmed, hi harness blocks resuming that side chat and does not replay the request. Check the external result before repeating an action.
 
 ## Antigravity and Gemini CLI credentials
 

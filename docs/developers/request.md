@@ -16,6 +16,8 @@ A local administrator can check `GET /v1/harness-installations/qodercn/status` a
 
 While `actionPending` is true, poll `client.harnessSetupStatus('qodercn')` (`GET /v1/harness-installations/qodercn/setup`). Use `client.cancelQoderCnLogin()` (`POST /v1/harness-installations/qodercn/configure/cancel`) to cancel. The CLI opens the browser on the Runtime host. Credentials and login links stay on that host.
 
+Keep the hi harness conversation ID across Runtime restarts. For example, send the next Main Chat or Goal message with `client.send(conversationId, text, clientMessageId)` and expect a new `nativeSessionId`. A side chat can reuse its native ID once the previous turn has a confirmed outcome.
+
 ## Manage a Gemini API key on the Runtime host
 
 These key management endpoints are available in development builds from `main`. The v1.2.0 release uses the existing Antigravity CLI sign-in and does not include Gemini CLI.
