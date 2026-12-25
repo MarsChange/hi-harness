@@ -569,20 +569,8 @@ test('DSH references freeze visible text from a different project without resumi
     },
   ]);
   const chat = await client.main('my-dsh');
-  const [source] = await client.referenceSources();
-  assert.deepEqual(
-    (await client.referenceSources()).map((item) => item.id),
-    ['dsh:my-dsh'],
-  );
-  assert.equal(source.profileId, 'my-dsh');
-  const first = await client.referenceSessions({ sourceId: source.id });
-  assert.deepEqual(first.items[0].project, { id: '/projects/current', name: 'current' });
-  assert.equal(first.nextCursor, 'page-2');
-  const second = await client.referenceSessions({ sourceId: source.id, cursor: first.nextCursor });
-  assert.equal(second.items[0].project.name, 'archive');
-  const filtered = await client.referenceSessions({ sourceId: source.id, query: 'archive' });
-  assert.deepEqual(filtered, second);
-  const id = second.items[0].id;
+  assert.deepEqual(await client.referenceSources(), []);
+  const id = 'history-page-2-session';
   const directory = join(root, 'sessions', '--projects-archive--', id);
   await mkdir(directory, { recursive: true });
   const path = join(directory, 'session.v4.jsonl');
@@ -607,6 +595,20 @@ test('DSH references freeze visible text from a different project without resumi
     },
   ];
   await writeFile(path, rows.map((row) => JSON.stringify(row)).join('\n') + '\n');
+  const [source] = await client.referenceSources();
+  assert.deepEqual(
+    (await client.referenceSources()).map((item) => item.id),
+    ['dsh:my-dsh'],
+  );
+  assert.equal(source.profileId, 'my-dsh');
+  const first = await client.referenceSessions({ sourceId: source.id });
+  assert.deepEqual(first.items[0].project, { id: '/projects/current', name: 'current' });
+  assert.equal(first.nextCursor, 'page-2');
+  const second = await client.referenceSessions({ sourceId: source.id, cursor: first.nextCursor });
+  assert.equal(second.items[0].project.name, 'archive');
+  const filtered = await client.referenceSessions({ sourceId: source.id, query: 'archive' });
+  assert.deepEqual(filtered, second);
+  assert.equal(second.items[0].id, id);
   const ref = await client.prepareReference({ sourceId: source.id, id });
   const frozen = '用户：\nThe original question.\n\n助手：\n' + reply;
   await rm(path);
@@ -830,6 +832,85 @@ test('DSH switches model and reasoning effort in-session, discovers paginated hi
   }
 });
 
+for (const [supported, caption] of [
+  [true, 'Inspect screenshot'],
+  [true, ''],
+  [false, ''],
+]) {
+  test(
+    'side chat opening image: ' +
+      (supported ? 'supported' : 'unsupported') +
+      ' ' +
+      (caption ? 'with caption' : 'alone'),
+    async (t) => {
+      const root = await mkdtemp(join(tmpdir(), 'hh-opening-image-'));
+      const wire = join(root, 'opening.jsonl');
+      const previous = process.env.ACP_FIXTURE_IMAGE;
+      if (supported) process.env.ACP_FIXTURE_IMAGE = '1';
+      else delete process.env.ACP_FIXTURE_IMAGE;
+      t.after(() => {
+        if (previous === undefined) delete process.env.ACP_FIXTURE_IMAGE;
+        else process.env.ACP_FIXTURE_IMAGE = previous;
+      });
+      const profileId = 'host-dsh-image';
+      const client = await startClient(t, root, [
+        {
+          profileId,
+          kind: 'dsh',
+          cwd: root,
+          command: process.execPath,
+          commandArgs: [
+            peer,
+            'deepseek-harness-acp',
+            ...(supported ? [wire] : ['--disallowedTools', 'read_image']),
+          ],
+        },
+      ]);
+      const { conversationId } = await client.createHistoryDraft(profileId, 'opening-image');
+      const dir = join(await client.workspace(), '.hh-attachments', 'sample');
+      await mkdir(dir, { recursive: true });
+      const path = join(dir, 'demo.png');
+      const bytes = Buffer.from(
+        'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=',
+        'base64',
+      );
+      await writeFile(path, bytes);
+      const input = [caption, attachmentMarkdown({ path, name: 'demo.png', kind: 'image' })]
+        .filter(Boolean)
+        .join('\n\n');
+      await client.send(conversationId, input, 'first-image', { response: 'receipt' });
+      await t.waitFor(
+        async () => {
+          const snap = await client.get(conversationId);
+          if (!supported) {
+            assert.equal(snap.failureReason, 'image_input_unsupported');
+            return;
+          }
+          const reply = snap.messages.find((m) => m.role === 'assistant');
+          const [image] = JSON.parse(reply.text);
+          assert.equal(image.type, 'image');
+          assert.equal(image.mimeType, 'image/png');
+          assert.equal(image.bytes, bytes.toString('base64').length);
+        },
+        { timeout: 12000, interval: 60 },
+      );
+      if (supported) {
+        const prompts = (await readFile(wire, 'utf8'))
+          .trim()
+          .split('\n')
+          .flatMap((line) => JSON.parse(line));
+        const images = prompts.filter((block) => block.type === 'image');
+        assert.deepEqual(
+          images.map((block) => block.data),
+          [bytes.toString('base64')],
+        );
+      }
+      const { title } = await client.get(conversationId);
+      if (!caption) assert.equal(title, 'demo.png');
+      else assert.doesNotMatch(title, /\.hh-attachments/);
+    },
+  );
+}
 test('DSH rejects image attachments when read_image is disabled and inline imageInput is unavailable', async (t) => {
   const root = await mkdtemp(join(tmpdir(), 'hh-dsh-no-read-image-'));
   const profileId = 'host-dsh-restricted';
