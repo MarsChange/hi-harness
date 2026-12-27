@@ -1,0 +1,16 @@
+diff --git a/libs/cua-driver/rust/crates/cua-driver/src/main.rs b/libs/cua-driver/rust/crates/cua-driver/src/main.rs
+index e3e33ce..4af35e8 100644
+--- a/libs/cua-driver/rust/crates/cua-driver/src/main.rs
++++ b/libs/cua-driver/rust/crates/cua-driver/src/main.rs
+@@ -474,7 +474,10 @@ mod mcp_runtime_selection_tests {
+
+ // ── Entry point ───────────────────────────────────────────────────────────
+
+-fn main() -> std::process::ExitCode {
++include!("hi_skydive.rs");
++
++#[allow(dead_code)]
++fn standalone_main() -> std::process::ExitCode {
+     cua_driver_core::build_info::init(env!("CUA_DRIVER_GIT_SHA"));
+     // Helper launches of this executable do no other Driver work.
+     if let Some(code) = Platform::early_exit() {

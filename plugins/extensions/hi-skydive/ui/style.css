@@ -1,0 +1,140 @@
+:host {
+  display: block;
+  color: var(--ink);
+  font: inherit;
+  --line: color-mix(in srgb, currentColor 14%, transparent);
+}
+[hidden] {
+  display: none !important;
+}
+section {
+  max-width: 760px;
+  margin: auto;
+  padding: 12px 4px 36px;
+  font-size: 14px;
+  line-height: 1.55;
+  overflow-wrap: anywhere;
+}
+header,
+dl div,
+.controls {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+h2 {
+  margin: 0;
+  font-size: 20px;
+  font-weight: 600;
+}
+h3 {
+  font-size: 15px;
+  font-weight: 600;
+  margin: 0 0 8px;
+}
+p {
+  margin: 6px 0;
+  color: var(--muted);
+}
+[role='status'],
+.hint,
+dd,
+.guide p:last-child {
+  color: var(--muted);
+  font-size: 13px;
+}
+.setup,
+.guide {
+  margin-top: 20px;
+  padding-top: 18px;
+  border-top: 1px solid var(--line);
+}
+.notice {
+  color: inherit;
+}
+.notice:empty,
+.hint:empty {
+  display: none;
+}
+dl {
+  margin: 14px 0;
+}
+dl div {
+  border-bottom: 1px solid var(--line);
+  padding: 10px 0;
+}
+dd {
+  margin: 0;
+}
+.controls {
+  justify-content: flex-start;
+}
+label {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-weight: 600;
+}
+input[type='checkbox'] {
+  accent-color: var(--accent, #3566c3);
+  width: 16px;
+  height: 16px;
+  margin: 0;
+}
+button {
+  font: inherit;
+  font-size: 13px;
+  cursor: pointer;
+  border-radius: 9px;
+  padding: 7px 14px;
+  border: 1px solid var(--line);
+  background: var(--surface);
+  color: inherit;
+}
+button:disabled {
+  opacity: 0.55;
+  cursor: default;
+}
+button:enabled:hover {
+  filter: brightness(0.93);
+}
+button:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 3px;
+}
+#authorize {
+  background: var(--accent, #3566c3);
+  color: var(--accent-foreground, white);
+  border-color: transparent;
+}
+#stop {
+  color: var(--danger, #b52e30);
+}
+blockquote {
+  border-inline-start: 3px solid var(--line);
+  padding: 2px 12px;
+  margin: 14px 0;
+  user-select: text;
+}
+code {
+  user-select: text;
+}
+.cursorSample {
+  position: relative;
+  margin-inline-start: 17px;
+  font:
+    600 11px/18px system-ui,
+    sans-serif;
+  background: #4a46cb;
+  color: white;
+  border-radius: 5px 10px 10px;
+  padding: 0 8px;
+}
+.cursorSample svg {
+  position: absolute;
+  top: -8px;
+  left: -15px;
+  filter: drop-shadow(0 1px 1px #17195645);
+}

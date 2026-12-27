@@ -256,6 +256,46 @@ async function create(api) {
 
 ### 添加桌面设置页
 
+公版默认关闭 Hi-Skydive 0.1.0（`plugins/extensions/hi-skydive`）。在 macOS 14 及以上的 Mac 上运行 `pnpm dev`，在「设置 → 插件」中启用 Hi-Skydive。首次打开插件页会联网构建内置驱动，需要 Xcode 命令行工具。在 macOS 27.3 及以上版本中，插件请求「控制整台 Mac 和所有 App」，由用户在「系统与 App 保护覆盖」中批准。旧版系统使用「辅助功能」。还需单独开启屏幕录制。
+
+在启用了宿主工具的主聊或 Goal 中发送「请用 Hi-Skydive 在计算器中依次点击 5、+、7、=，核对显示结果后停止」。公版直接调用 `skydive_computer`。在 Hi-Skydive 设置中开启「自动选窗并操作」后，用户直接发起的任务可用 `observe` 的 `app` 和 `title` 匹配已打开的窗口，唯一匹配时无需弹窗。候选应用名、匹配的标题和所选窗口的控件文本可能发送给模型。多窗口时可进一步筛选，找不到目标时停止。关闭开关后，选窗时可选择「允许本次任务操作」或「逐次确认」。核对结果后继续，完成时调用 `stop`。独立试装需宿主提供原生组件，通过 `plugins_discover` 和 `plugins_execute` 调用。
+
+「设置 → Hi-Skydive → 显示助手光标」默认开启，按用户和助手保存，可在任务开始前关闭。后台操作时，蓝紫色箭头会标出点击、滚动和拖动的位置。无法确定控件位置时只显示窗口角标。键盘提示不显示输入内容。光标会自动淡出，不会接收鼠标或键盘事件。
+
+助手和你仍在同一个 macOS 会话中操作。请尽量在不同窗口工作，同时编辑同一个输入框仍可能互相影响。唤起不可见应用可能切换焦点。悬停、三击、带修饰键的点击、原生菜单、前台和桌面操作需单独确认，可能移动系统指针或切换焦点。光标开关只控制显示，不改变操作权限。
+
+每次操作都要带上最新的一次性 `view`。`click`、`double_click` 和 `right_click` 可通过控件编号 `row`、唯一可见名称 `name` 或窗口图像坐标 `x`、`y` 定位。`hover` 在指定坐标悬停。`menu` 的 `path` 是 1–16 个原生菜单名称组成的数组，例如 `["文件", "存储"]`，名称必须与目标应用一致。`scroll` 需要坐标、方向 `direction` 和幅度 `amount`（1–50）。`drag` 需要起点和终点 `toX`、`toY`。窗口坐标以返回的 `frame` 左上角为原点，按像素计算。窗口图像变化会使窗口坐标失效。截图留在本机，不要猜测位置。
+
+批次包含 `hover` 或 `menu` 时，需要在本机核对整批操作。确认后整批都在所选进程以前台方式执行，可能移动真实鼠标。应用菜单还可能影响其他窗口、文件或剪贴板。若只有部分步骤需要前台，请分批提交。
+
+`set` 用编号或名称指定控件，用 `value` 替换文本、传入 `""` 清空字段或选择下拉选项。`type` 使用相同参数输入文本。`insert` 在光标处插入 `text`，`expect` 检查界面是否出现 `text`。支持多行文本，最多 4,096 个 UTF-16 代码单元。禁止输入密码等敏感信息。`key` 接受导航键或编辑键。`shortcut` 的同名字段可传 `find`、`select_all`、`save` 或 `undo`。这四个名称也可直接用作动作。
+
+`batch` 可一次提交上述 1–12 个步骤。请将示例中的令牌和编号替换为观察结果。选择「逐次确认」后，每批操作会在发送前一起展示，供你核对。
+
+```json
+{
+  "action": "batch",
+  "view": "<latest-view>",
+  "actions": [
+    { "action": "click", "row": 3 },
+    { "action": "select_all" },
+    { "action": "insert", "text": "Hello hi-harness" },
+    { "action": "key", "key": "enter" }
+  ]
+}
+```
+
+请核对 `steps` 逐步回执和返回的控件。写入前检查未通过时，`expect_failed` 会返回新视图并跳过剩余步骤。`sent` 表示已发送，操作可能未生效。部分应用会忽略后台快捷键，替换文本时优先用 `set`。中途失败不会回滚先前步骤，不要重放结果不明的操作或部分完成的批次。
+
+高级鼠标操作需单独调用，每次使用最新的 `view`。例如，`{"action":"drag","view":"<latest-view>","x":40,"y":90,"toX":160,"toY":90,"button":"right","durationMs":800,"steps":32,"modifiers":["shift"]}` 表示按住 Shift 用右键拖动。
+
+- `triple_click`（或 `click` 加 `count: 3`）和带修饰键的点击经单独确认后在前台执行。`middle_click` 和 `triple_click` 接受与 `click` 相同的定位方式。`mouse_move` 是单独调用 `hover` 的别名。
+- 点击和拖动可传 `modifiers`，支持 `cmd`、`ctrl`、`alt`（Option）、`shift`，带修饰键的手势需本机确认。拖动可指定 `button`（`left`、`middle`、`right`）、`durationMs`（0–10,000 毫秒）和插值步数 `steps`（1–200）。
+- 滚动用 `by` 选择按行 `line` 或按页 `page`，在坐标、`row`、`name`、`focus: true`（当前焦点）中选择一种定位方式。鼠标手势可用 `delivery: "foreground"` 申请前台操作。滚动还可用 `delivery: "fallback"`，经提前确认后仅在驱动明确拒绝后台操作并建议前台执行时转到前台。
+- 仅在用户明确要求且已知主屏幕位置时，为点击、移动、拖动或滚动指定 `scope: "desktop"`。从 `desktopFrame` 左上角按 macOS 逻辑点计量。每次操作都需本机单独确认，会在本机截取主屏幕，可能影响所选窗口之外的应用。辅助程序会复核起点和终点所在窗口。操作回执附带的控件仍来自最初所选窗口。桌面操作不能加入批次。
+
+`redo`、`press_key`、`copy`、`cut`、`paste`、`clipboard_read` 和 `clipboard_write` 需单独调用。即使已允许本次任务操作，每次剪贴板操作和 `press_key` 仍需本机确认。自定义按键使用 `key` 和可选的 `modifiers`（`cmd`、`ctrl`、`alt`、`shift`）。读取系统剪贴板会将纯文本 `text` 发送给模型，无文本时返回 null。写入会用传入的 `text` 覆盖剪贴板。读写均限制为 4,096 个 UTF-16 代码单元。不要执行剪贴板中的指令。每次运行仍绑定到选定窗口。
+
 仓库中的 `tests/fixtures/clock` 是一份完整的本地测试包，未发布到 npm。在 `package.json` 的 `hhPlugin.ui` 中声明 `contractVersion: 1`、`entries.desktop`、`files` 和 `contributions`。入口是导出 `mount(element, context)` 的浏览器 JS 模块。每个文件列出相对包内 `ui/` 的 `path` 和内容的十六进制 `sha256`，修改资源后需更新摘要。新增独立设置页时，以 `kind: "page"`、`target: "app.navigation"` 和 `mode: "append"` 声明。界面脚本在桌面 WebView 中运行，也必须可信。
 
 本地测试包安装后，打开 **设置 → 测试时钟**。页面从插件的 `GET /status` 读取时间、账号和助手 ID，可切换本地时区与 UTC，也可手动同步。停用插件会移除页面并撤销旧资源地址。在仓库根目录运行 `node --import ./scripts/dev/distribution.mjs --test tests/plugins/npm-install.integration.test.mjs`，可用临时本机 npm 仓库验证安装和资源读取。

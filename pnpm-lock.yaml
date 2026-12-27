@@ -615,6 +615,9 @@ importers:
       '@hi-harness/plugin-hi-harness-chrome':
         specifier: workspace:*
         version: link:../../plugins/extensions/hi-harness-chrome
+      '@hi-harness/plugin-hi-skydive':
+        specifier: workspace:*
+        version: link:../../plugins/extensions/hi-skydive
       '@hi-harness/plugin-sdk':
         specifier: workspace:*
         version: link:../../packages/plugin-sdk
@@ -1753,6 +1756,12 @@ importers:
       '@types/node':
         specifier: 22.20.5
         version: 22.20.5
+
+  plugins/extensions/hi-skydive:
+    devDependencies:
+      '@hi-harness/plugin-sdk':
+        specifier: workspace:*
+        version: link:../../../packages/plugin-sdk
 
   plugins/models/openai-asr:
     dependencies:

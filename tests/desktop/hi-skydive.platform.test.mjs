@@ -1,0 +1,372 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { execFile } from 'node:child_process';
+import { promisify } from 'node:util';
+import { cp, writeFile } from 'node:fs/promises';
+import { join } from 'node:path';
+import { testDirectory } from '../support/test-directory.mjs';
+import { fileURLToPath } from 'node:url';
+import { stdio } from '../../plugins/extensions/hi-skydive/dist/stdio.js';
+const exec = promisify(execFile);
+const mac = { skip: process.platform !== 'darwin', timeout: 60000 };
+const native = fileURLToPath(
+  new URL('../../plugins/extensions/hi-skydive/native/', import.meta.url),
+);
+async function deviceHelper(t) {
+  const dir = await testDirectory('hh-skydive-device-');
+  const helper = join(dir, 'device');
+  await exec(
+    'xcrun',
+    [
+      'swiftc',
+      ...['main.swift', 'Device.swift', 'AgentCursor.swift'].map((name) => join(native, name)),
+      '-o',
+      helper,
+    ],
+    { signal: t.signal },
+  );
+  return helper;
+}
+test(
+  'the Mac approval helper refuses an empty window set without opening a prompt',
+  mac,
+  async (t) => {
+    const local = stdio(
+      await deviceHelper(t),
+      [],
+      () => {},
+      () => {},
+    );
+    t.after(() => local.close());
+    assert.deepEqual(await local.request('start', { code: '123456', windows: [] }, 30000), {
+      cancelled: true,
+    });
+  },
+);
+
+test('automatic computer use grants access without showing a helper window', mac, async (t) => {
+  const helper = await deviceHelper(t);
+  // Use a disposable window so the probe needs no access to the user's apps.
+  const probe = `
+    import AppKit
+    NSApplication.shared.setActivationPolicy(.accessory)
+    let target = NSWindow(contentRect: NSRect(x: 1, y: 1, width: 2, height: 2),
+                          styleMask: .borderless, backing: .buffered, defer: false)
+    target.ignoresMouseEvents = true
+    target.orderFrontRegardless()
+    RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.1))
+    let child = Process()
+    child.executableURL = URL(fileURLWithPath: CommandLine.arguments[1])
+    let input = Pipe(), output = Pipe()
+    child.standardInput = input
+    child.standardOutput = output
+    try child.run()
+    defer { child.terminate() }
+    let row: [String: Any] = ["pid": getpid(), "window": target.windowNumber, "name": "Fixture"]
+    let params: [String: Any] = ["agent": true, "automatic": true, "title": "Fixture", "windows": [row]]
+    let request: [String: Any] = ["id": 1, "method": "start", "params": params]
+    try input.fileHandleForWriting.write(contentsOf: JSONSerialization.data(withJSONObject: request) + Data([10]))
+    let reply = output.fileHandleForReading.availableData
+    RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.2))
+    guard child.isRunning else { exit(1) }
+    let rows = CGWindowListCopyWindowInfo(.optionOnScreenOnly, kCGNullWindowID) as! [[String: Any]]
+    let visible = rows.filter { $0[kCGWindowOwnerPID as String] as? Int32 == child.processIdentifier }
+    FileHandle.standardOutput.write(reply)
+    print(visible.count)
+  `;
+  const { stdout } = await exec('/usr/bin/swift', ['-e', probe, helper], { signal: t.signal });
+  const [reply, visible] = stdout.trim().split('\n');
+  assert.equal(JSON.parse(reply).result.allowRun, true);
+  assert.equal(visible, '0');
+});
+
+async function exercisePage() {
+  const { mount } = await import('./ui/index.js');
+  const check = (condition, label) => {
+    if (!condition) throw Error(label);
+  };
+  for (const locale of ['en', 'zh-CN']) {
+    const element = document.createElement('main');
+    document.body.append(element);
+    const zh = locale === 'zh-CN';
+    let phase = 'idle',
+      driver = 'permissions',
+      accessibility = false,
+      guidance,
+      requests = 0,
+      toast = 0,
+      showCursor = true,
+      autoSelect = false;
+    const client = {
+      async request(method, path, body) {
+        check(method === 'POST' && body.zh === zh, 'locale and method');
+        check(
+          ['/authorize', '/state', '/check', '/stop', '/selection', '/cursor'].includes(path),
+          'on-demand routes',
+        );
+        if (path === '/cursor') showCursor = body.showCursor;
+        if (path === '/selection') autoSelect = body.autoSelect;
+        if (path === '/authorize') {
+          requests++;
+          guidance = 'settings';
+        }
+        if (path === '/check' && guidance) {
+          if (accessibility) driver = 'available';
+          accessibility = true;
+          guidance = undefined;
+        }
+        if (path === '/stop') phase = 'idle';
+        return {
+          driver,
+          phase,
+          autoSelect,
+          showCursor,
+          allowRun: phase === 'ready',
+          guidance,
+          accessibility,
+          requiresAllApps: true,
+          screen: driver === 'available',
+        };
+      },
+    };
+    const preparing = document.createElement('main');
+    document.body.append(preparing);
+    const preparingView = mount(preparing, {
+      locale,
+      client: { request: async () => ({ phase: 'idle', driver: 'building', configuring: true }) },
+      showFeedback() {
+        toast++;
+      },
+    });
+    const mounted = mount(element, {
+      client,
+      locale,
+      showFeedback(_, message, tone, persistent) {
+        if (
+          persistent &&
+          tone === 'danger' &&
+          message.includes('Hi-Skydive') &&
+          message.includes(
+            accessibility
+              ? zh
+                ? '屏幕录制'
+                : 'Screen Recording'
+              : zh
+                ? '辅助功能'
+                : 'Accessibility',
+          )
+        )
+          toast++;
+      },
+    });
+    const root = element.shadowRoot;
+    const find = (selector) => root.querySelector(selector);
+    // A hidden WebView throttles timers. Wait for the async UI work in the next task.
+    const settle = () =>
+      new Promise((resolve) => {
+        const { port1, port2 } = new MessageChannel();
+        port1.onmessage = () => {
+          port1.close();
+          port2.close();
+          resolve();
+        };
+        port2.postMessage(null);
+      });
+    await settle();
+    const setup = preparing.shadowRoot;
+    check(
+      setup.querySelector('.notice').textContent.includes(zh ? '正在准备' : 'Preparing') &&
+        setup.querySelector('.hint').textContent.includes('Rust') &&
+        setup.querySelector('#authorize').hidden &&
+        setup.querySelector('#retry').hidden,
+      'first build',
+    );
+    preparingView.unmount();
+    preparing.remove();
+    check(toast === 1 && !find('#retry').hidden, 'driver hint');
+    check(
+      !find('#install') &&
+        find('.setup h3').textContent === (zh ? '内置 CUA 驱动' : 'Built-in CUA driver'),
+      'built-in driver',
+    );
+
+    check(
+      !find('#authorize').hidden &&
+        find('#authorize').textContent === (zh ? '设置辅助功能' : 'Set up Accessibility'),
+      'first permission',
+    );
+    check(
+      find('.hint').textContent.includes(
+        zh ? '控制整台 Mac 和所有 App' : 'entire Mac and all apps',
+      ),
+      'scope',
+    );
+    check(find('.hint').textContent.includes('Hi-Skydive.app'), 'manual add');
+    check(
+      find('code').textContent === 'skydive_computer' &&
+        root.textContent.includes(zh ? '自动选窗并操作' : 'Automatically select and control') &&
+        root.textContent.includes(zh ? '允许本次任务操作' : 'Allow for this task') &&
+        root.textContent.includes(zh ? '逐次确认' : 'Ask each time') &&
+        root.textContent.includes(
+          zh
+            ? '剪贴板操作和自定义按键仍需单独确认'
+            : 'Clipboard actions and custom keys still require approval',
+        ) &&
+        root.textContent.includes(
+          zh ? '桌面操作可能超出所选窗口' : 'Desktop input can affect other windows',
+        ) &&
+        !find('img') &&
+        !find('#testEnabled') &&
+        !root.textContent.includes('35'),
+      'on-demand computer use',
+    );
+    find('#authorize').click();
+    await settle();
+    check(
+      toast === 1 && find('.notice').textContent.includes(zh ? '等待' : 'Waiting'),
+      'no repeated warning',
+    );
+    window.dispatchEvent(new Event('focus'));
+    await settle();
+    check(
+      requests === 1 &&
+        toast === 2 &&
+        find('#authorize').textContent === (zh ? '设置屏幕录制' : 'Set up Screen Recording'),
+      'screen permission',
+    );
+    check(
+      find('.hint').textContent.includes(
+        zh ? '屏幕与系统音频录制' : 'Screen & System Audio Recording',
+      ),
+      'screen pane',
+    );
+    find('#authorize').click();
+    await settle();
+    window.dispatchEvent(new Event('focus'));
+    await settle();
+    check(
+      requests === 2 &&
+        find('#authorize').hidden &&
+        find('[role=status]').textContent === (zh ? '已就绪' : 'Ready'),
+      'permission recovery',
+    );
+    check(
+      find('#cursor').checked &&
+        find('#cursorHint').textContent.includes(zh ? '不会拦截' : 'without intercepting'),
+      'cursor explanation',
+    );
+    find('#cursor').click();
+    await settle();
+    check(
+      !showCursor && !find('#cursor').checked && !autoSelect,
+      'hide cursor without changing selection',
+    );
+    phase = 'confirming';
+    find('#retry').click();
+    await settle();
+    check(!find('#stop').hidden && find('#cursor').disabled, 'stop while confirming');
+    find('#stop').click();
+    await settle();
+    check(find('#stop').hidden && phase === 'idle', 'stopped');
+    phase = 'ready';
+    window.dispatchEvent(new Event('focus'));
+    await settle();
+    check(
+      !find('#stop').hidden &&
+        find('#stop').textContent === (zh ? '停止本次操作' : 'Stop computer use') &&
+        find('[role=status]').textContent === (zh ? '本次任务可操作' : 'Task access'),
+      'task access',
+    );
+    find('#stop').click();
+    await settle();
+    check(find('#stop').hidden && phase === 'idle', 'revoked task access');
+    check(!find('#selection').checked, 'manual selection initially');
+    find('#selection').click();
+    await settle();
+    check(autoSelect && find('#selection').checked, 'automatic window selection');
+    find('#selection').click();
+    await settle();
+    check(!autoSelect, 'return to manual selection');
+    mounted.unmount();
+    check(!root.childElementCount, 'cleanup');
+    element.remove();
+  }
+}
+
+test('Hi-Skydive in WebKit shows permissions and computer use in both locales', mac, async (t) => {
+  const dir = await testDirectory('hh-skydive-webkit-');
+  const bin = join(dir, 'check');
+  await cp('plugins/extensions/hi-skydive/ui', join(dir, 'ui'), { recursive: true });
+  await writeFile(
+    join(dir, 'index.html'),
+    '<html><body><script type="module" src="hh://app/check.js"></script></body></html>',
+  );
+  await writeFile(
+    join(dir, 'check.js'),
+    `
+ const report=text=>window.webkit.messageHandlers.result.postMessage(text);
+ (${exercisePage.toString()})().then(()=>report('Plugin ready'),error=>report(String(error)));
+ `,
+  );
+  await exec(
+    'xcrun',
+    [
+      'swiftc',
+      'apps/desktop/native/DesktopLocation.swift',
+      'tests/desktop/native-plugin-ui.swift',
+      '-o',
+      bin,
+    ],
+    { signal: t.signal },
+  );
+  const { stdout } = await exec(bin, [dir, 'http://127.0.0.1', 'fixture-token'], {
+    signal: t.signal,
+  });
+  assert.match(stdout, /Plugin ready/);
+});
+
+test(
+  'the Mac agent pointer cannot take focus or intercept input, follows a drag and fades out',
+  mac,
+  async (t) => {
+    const dir = await testDirectory('hh-skydive-cursor-');
+    const main = join(dir, 'main.swift'),
+      bin = join(dir, 'cursor');
+    await writeFile(
+      main,
+      `
+    import AppKit
+    let app = NSApplication.shared
+    app.setActivationPolicy(.accessory)
+    let target = NSWindow(contentRect:NSRect(x:140,y:130,width:380,height:180), styleMask:.borderless,backing:.buffered,defer:false)
+    target.ignoresMouseEvents=true
+    target.orderFrontRegardless()
+    func wait(_ seconds:Double) { RunLoop.main.run(until:Date(timeIntervalSinceNow:seconds)) }
+    wait(0.12)
+    let cursor = AgentCursor()
+    let mark:[String:Any]=["kind":"drag","u":0.25,"v":0.5,"toU":0.75,"toV":0.5,"durationMs":360]
+    cursor.show(mark,pid:0,window:target.windowNumber)
+    precondition(app.windows.allSatisfy{!$0.isVisible || $0 === target})
+    let focused = app.keyWindow
+    cursor.show(mark,pid:getpid(),window:target.windowNumber)
+    guard let panel=app.windows.first(where:{$0 !== target && $0.isVisible}) else {exit(2)}
+    let x=panel.frame.minX
+    wait(0.52)
+    precondition(panel.isVisible && panel.ignoresMouseEvents && !panel.canBecomeKey && !panel.canBecomeMain)
+    precondition(app.keyWindow === focused)
+    if !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion { precondition(abs(panel.frame.minX-x-190)<2) }
+    wait(1.34)
+    precondition(!panel.isVisible)
+    cursor.show(["kind":"typing"],pid:getpid(),window:target.windowNumber)
+    precondition(panel.isVisible)
+    target.orderOut(nil)
+    wait(0.32)
+    precondition(!panel.isVisible)
+  `,
+    );
+    await exec('xcrun', ['swiftc', main, join(native, 'AgentCursor.swift'), '-o', bin], {
+      signal: t.signal,
+    });
+    await exec(bin, [], { signal: t.signal });
+  },
+);

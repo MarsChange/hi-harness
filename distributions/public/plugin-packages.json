@@ -109,6 +109,14 @@
       "storageCollections": ["plugin:debug-tools"]
     },
     {
+      "module": "@hi-harness/plugin-hi-skydive",
+      "export": "default",
+      "grants": ["http:register", "tools:register", "storage:read", "storage:write"],
+      "defaults": {
+        "enabled": false
+      }
+    },
+    {
       "module": "@hi-harness/channel-dingtalk",
       "export": "settingsPlugin",
       "grants": ["channels:manage", "http:register"],

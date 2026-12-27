@@ -199,6 +199,7 @@ await writeFile(
 );
 
 const macho = [];
+const nestedApps = [];
 async function inspect(directory) {
   for (const entry of await readdir(directory, { withFileTypes: true })) {
     const file = join(directory, entry.name);
@@ -210,6 +211,7 @@ async function inspect(directory) {
     }
     if (entry.isDirectory()) {
       await inspect(file);
+      if (entry.name === 'Hi-Skydive.app') nestedApps.push(file);
       continue;
     }
     if (/^(hh\.json|\.env(?:\..*)?|auth\.json|.*\.(?:sqlite|db)(?:-.*)?)$/.test(entry.name))
@@ -249,9 +251,13 @@ if (universal)
         `Missing Universal architecture in ${relative(app, file)}: ${slices.join(', ')}`,
       );
   }
-for (const file of macho)
+// Seal the nested app after signing its Mach-O helpers and before signing the desktop.
+for (const file of [...macho, ...nestedApps])
   await signMacOSCode(file, [
     '--force',
+    ...(file.endsWith('/hi-skydive/hi-skydive-device')
+      ? ['--identifier', 'dev.hh.hi-skydive-device']
+      : []),
     '--options',
     'runtime',
     ...(identity === '-' ? [] : ['--timestamp']),

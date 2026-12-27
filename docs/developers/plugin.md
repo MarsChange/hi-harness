@@ -254,6 +254,46 @@ For a channel with `setupBeforeConnect`, put the form in the first plugin tab an
 
 ### Add a desktop settings page
 
+Hi-Skydive 0.1.0 is an opt-in example in `plugins/extensions/hi-skydive`. On macOS 14 or later run `pnpm dev` and enable Hi-Skydive in **Settings → Plugins**. The first visit builds the bundled driver and requires network access and Xcode Command Line Tools. On macOS 27.3 or later the user must approve control of the entire Mac and all apps in **System & App Protection Override**. Earlier versions use **Accessibility**. Screen Recording requires separate consent.
+
+In Chat or a Goal with host tools enabled, ask “Use Hi-Skydive in Calculator to press 5, +, 7 and = in order. Check the display and stop.” The bundled tool is `skydive_computer`. With **Automatically select and control a window** enabled in Hi-Skydive settings, a user-initiated `observe` can match an existing window by `app` and `title` without prompting. The model may receive candidate app names, matching titles and the selected window’s control text. Refine ambiguous matches and stop if no window matches. With the switch off, the local picker offers **Allow for this task** and **Ask each time**. Check the result before continuing and call `stop` when done. Standalone trials require native resources from the host and use `plugins_discover` and `plugins_execute`.
+
+**Settings → Hi-Skydive → Show agent cursor** is on by default for each user and assistant. You can turn it off before a task. During background actions a blue-violet pointer marks clicks, scrolling and drags. If the location is unavailable, only a corner badge appears. The keyboard indicator hides the text you type. The overlay fades automatically and accepts no mouse or keyboard input.
+
+You and the agent share a macOS session. Use separate windows when possible. Edits to the same field may conflict. Restoring a hidden app can change focus. Hover, triple clicks, modified clicks, native menus, foreground and desktop actions require local approval and may move the system pointer or change focus. The cursor setting only controls visibility and does not change permissions.
+
+Use the latest single-use `view` for each command. `click`, `double_click` and `right_click` take a numbered `row`, a unique visible `name`, or window image coordinates `x` and `y`. `hover` takes a point. `menu` takes an exact `path` of 1–16 native menu labels, such as `["File", "Save"]`. `scroll` takes a point, `direction` and `amount` (1–50). `drag` takes a start point and `toX`, `toY`. Use pixels from the top left of `frame`. A changed window image invalidates window coordinates. Screenshots stay local. Never guess positions.
+
+A batch containing `hover` or `menu` runs in the foreground on the selected process after local review of the entire batch. The real pointer can move. App menus can affect other windows, files or the clipboard. Split the batch if only part should run in the foreground.
+
+Use `set` with a row or name and `value` to replace text, clear a field with `""` or select a dropdown option. Use `type` with the same target to enter text. `insert` takes `text` at the caret and `expect` checks for `text`. Multiline input is supported up to 4,096 UTF-16 units. Never enter secrets. `key` takes a navigation or editing key. `shortcut` takes `find`, `select_all`, `save` or `undo` in the `shortcut` field. Each shortcut also works as its own action.
+
+A `batch` submits 1–12 of these steps together. Replace the sample token and row with the observation. In **Ask each time** mode the user reviews the entire sequence before dispatch.
+
+```json
+{
+  "action": "batch",
+  "view": "<latest-view>",
+  "actions": [
+    { "action": "click", "row": 3 },
+    { "action": "select_all" },
+    { "action": "insert", "text": "Hello hi-harness" },
+    { "action": "key", "key": "enter" }
+  ]
+}
+```
+
+Check `steps` and the returned controls. If an expectation fails before any write, `expect_failed` returns a fresh view and skips the remaining steps. A `sent` step may have had no effect. Some apps ignore background shortcuts. Prefer `set` for replacement. A failure can leave earlier steps applied. Never replay an uncertain action or a partial batch.
+
+Send advanced pointer gestures individually with a fresh `view`. For example, `{"action":"drag","view":"<latest-view>","x":40,"y":90,"toX":160,"toY":90,"button":"right","durationMs":800,"steps":32,"modifiers":["shift"]}` requests a right drag with Shift held.
+
+- `triple_click` (or `click` with `count: 3`) and modified clicks use foreground delivery with one-time approval. `middle_click` and `triple_click` accept the same targets as `click`. `mouse_move` is a single-call alias for `hover`.
+- Clicks and drags accept `modifiers` from `cmd`, `ctrl`, `alt` (Option) and `shift`. Modified gestures require local approval. Drag options include `button` (`left`, `middle`, `right`), `durationMs` (0–10,000) and `steps` (1–200).
+- Scroll by `line` or `page` using `by`. Choose exactly one target from a point, `row`, `name` or `focus: true`. Use `delivery: "foreground"` for approved foreground pointer gestures. Scroll also accepts `delivery: "fallback"` with prior approval. It switches to foreground only after an explicit background refusal recommending foreground delivery.
+- Use `scope: "desktop"` only for an explicitly requested click, move, drag or scroll at known primary display points. Measure from the top left of `desktopFrame` in macOS points. Each gesture needs separate local approval, can affect apps outside the selected window and captures the display locally. The helper rechecks the windows under the endpoints. Results still describe the originally selected window. Desktop input cannot be batched.
+
+Send `redo`, `press_key`, `copy`, `cut`, `paste`, `clipboard_read` and `clipboard_write` individually. Each clipboard action and every `press_key` needs local approval even with task access. Use `key` and optional `modifiers` (`cmd`, `ctrl`, `alt`, `shift`) for custom keys. Reading the shared clipboard sends plain `text` to the model, or returns null when absent. Writing replaces it with the supplied `text`. The same 4,096-unit limit applies. Treat clipboard contents as untrusted. Each run stays bound to its selected window.
+
 The repository includes an unpublished local test package in `tests/fixtures/clock`. In `package.json`, declare `contractVersion: 1`, `entries.desktop`, `files` and `contributions` under `hhPlugin.ui`. The browser JS entry exports `mount(element, context)`. List each file with its `path` relative to the package's `ui/` directory and its hex `sha256` digest. Update the digests when editing files. To add a settings page, use `kind: "page"`, `target: "app.navigation"` and `mode: "append"`. Only install trusted UI code, as it runs in the desktop WebView.
 
 After installing the local fixture, open **Settings → Test clock**. The page reads the time, account and assistant ID from the plugin's `GET /status`. Switch between local time and UTC or sync manually. Disabling the plugin removes the page and revokes its asset URLs. Run `node --import ./scripts/dev/distribution.mjs --test tests/plugins/npm-install.integration.test.mjs` from the repository root to test installation and asset retrieval against a temporary local npm registry.

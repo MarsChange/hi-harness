@@ -1,0 +1,35 @@
+#!/bin/bash
+# Some Command Line Tools installations cannot link SwiftPM's PackageDescription.
+# Compile only the three pinned, dependency-free Swift bridges from Cargo.lock.
+set -euo pipefail
+case "${CARGO_PKG_NAME:-}:${CARGO_PKG_VERSION:-}:$1" in
+  apple-cf:0.9.3:build) library=AppleCFBridge ;;
+  apple-metal:0.6.0:build) library=AppleMetalBridge ;;
+  screencapturekit:8.0.1:build) library=ScreenCaptureKitBridge ;;
+  *) exec /usr/bin/swift "$@" ;;
+esac
+shift
+flags=()
+while (($#)); do
+  case "$1" in
+    -c) [[ "$2" == release ]] ;;
+    --triple) target="$2" ;;
+    --package-path) package="$2" ;;
+    --scratch-path) out="$2/release" ;;
+    -Xswiftc) flags+=("$2") ;;
+    *) echo "Unexpected bridge option $1" >&2; exit 1 ;;
+  esac
+  shift 2
+done
+mkdir -p "$out"
+objects=()
+for module in "$package"/Sources/*; do
+  name=$(basename "$module")
+  case "$name" in CoreMedia) name=ScreenCaptureKitCoreMediaBridge ;; Metal) name=MetalBridge ;; esac
+  files=()
+  while IFS= read -r -d '' file; do files+=("$file"); done < <(find "$module" -name '*.swift' -print0)
+  /usr/bin/swiftc -swift-version 5 -target "${target}14.0" -parse-as-library -O -whole-module-optimization \
+    -module-name "$name" -emit-object ${flags[@]+"${flags[@]}"} "${files[@]}" -o "$out/$name.o"
+  objects+=("$out/$name.o")
+done
+/usr/bin/libtool -static -o "$out/lib$library.a" "${objects[@]}"

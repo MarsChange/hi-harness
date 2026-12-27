@@ -137,6 +137,9 @@
       "path": "./plugins/extensions/hi-harness-chrome"
     },
     {
+      "path": "./plugins/extensions/hi-skydive"
+    },
+    {
       "path": "./plugins/extensions/devtools"
     },
     {

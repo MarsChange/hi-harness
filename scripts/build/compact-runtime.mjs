@@ -1,4 +1,5 @@
 import { build } from 'esbuild';
+import { execFileSync } from 'node:child_process';
 import { cp, lstat, readdir, realpath, readFile, rm, writeFile, mkdir } from 'node:fs/promises';
 import { dirname, join, basename, resolve, relative } from 'node:path';
 
@@ -48,6 +49,18 @@ export async function compactRuntime(resources, stage) {
       entries[name] = source;
       if (plugin.manifest.id === 'hi-harness-chrome')
         entries['native-host'] = join(dirname(source), 'native-host.js');
+      if (plugin.manifest.id === 'hi-skydive' && process.platform === 'darwin') {
+        // Build on the packaging host. The macOS packager signs both native binaries.
+        execFileSync(
+          process.execPath,
+          [
+            resolve(import.meta.dirname, '../../plugins/extensions/hi-skydive/driver/build.mjs'),
+            join(dist, 'hi-skydive'),
+            ...(process.env.HH_MACOS_ARCH === 'universal' ? ['--universal'] : []),
+          ],
+          { stdio: 'inherit' },
+        );
+      }
       plugin.module = './' + name + '.js';
       if (plugin.assets) {
         const sourceAssets = resolve(dirname(source), plugin.assets);

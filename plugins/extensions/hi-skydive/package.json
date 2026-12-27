@@ -1,0 +1,50 @@
+{
+  "name": "@hi-harness/plugin-hi-skydive",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "files": [
+    "dist/*.js",
+    "dist/*.d.ts",
+    "dist/ui"
+  ],
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    }
+  },
+  "scripts": {
+    "build:driver": "node driver/build.mjs",
+    "build": "tsc --build && node package.mjs",
+    "typecheck": "tsc --build --pretty false"
+  },
+  "devDependencies": {
+    "@hi-harness/plugin-sdk": "workspace:*"
+  },
+  "hhPlugin": {
+    "kind": "extension",
+    "entry": "dist/index.js",
+    "runtimeApi": "^1",
+    "ui": {
+      "contractVersion": 1,
+      "defaultLocale": "zh-CN",
+      "entries": {
+        "desktop": "index.js"
+      },
+      "contributions": [
+        {
+          "id": "observer",
+          "kind": "page",
+          "mode": "append",
+          "target": "app.navigation",
+          "icon": "puzzle",
+          "label": "Hi-Skydive",
+          "labels": {
+            "en": "Hi-Skydive"
+          }
+        }
+      ]
+    }
+  }
+}
