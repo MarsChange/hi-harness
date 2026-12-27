@@ -2609,8 +2609,13 @@ async function startWithProvider(
         const configuredSoul = await readLocalConfigText(agent.soulPath, { maxBytes: 65_536 });
         return configuredSoul ? { ...document, configuredSoul } : document;
       },
-      write: async (context, file, text, expectedText) =>
-        writeMemory(await agents.getDefinition(context), file, text, expectedText),
+      async write(context, file, text, expectedText) {
+        const agent = await agents.getDefinition(context);
+        const write = () => writeMemory(agent, file, text, expectedText);
+        if (file === 'user')
+          return (await memoryWikiService(context)).saveUserProfile(context, write);
+        await write();
+      },
     };
     const memoryWikiPort: GatewayMemoryWiki = {
       get: (context, id) => memoryWikiReader.get(context, id),
@@ -2663,7 +2668,9 @@ async function startWithProvider(
         const previous = input.messages.filter((message) => message.seq < input.trigger.seq).at(-1);
         const recent = previous ? Array.from(previous.text.trim()).slice(-300).join('') : '';
         const residentMemory = await projection?.residentMemorySnapshot(context);
-        const residentCount = residentMemory?.ids.length ?? 0;
+        const residentCount = residentMemory
+          ? residentMemory.ids.length + residentMemory.customizedIds.length
+          : 0;
         const recallLimit = Math.min(50, 5 + residentCount);
         const maxContentChars = Math.min(20_000, 4_000 + residentCount * 400);
         const result = await publishedMemoryStore.recall(context, {

@@ -1087,6 +1087,8 @@ export async function assembleRuntime(
           ...(additionalSkillWorkspace ? { additionalSkillWorkspace } : {}),
         });
         const runtime = { ...settings, ...pack.runtime };
+        // Only the allocation below authorizes temporary native workspace hooks.
+        delete runtime.managedWorkspace;
         if (profileId && excludedTools.length) {
           const tools =
             runtime.toolNames ??
@@ -1155,6 +1157,7 @@ export async function assembleRuntime(
             : join(workspace, 'main');
           runtime.cwd = cwd;
           const kind = profile?.kind;
+          if (kind === 'antigravity') runtime.managedWorkspace = true;
           const native = kind ? legacyNativeSkillDirectory[kind] : undefined;
           await observePreparation('runtime.prepare_workspace', () => prepareAgentWorkspace(cwd));
           // Goals created before workspaces existed get theirs on the next turn; cheap and idempotent.
