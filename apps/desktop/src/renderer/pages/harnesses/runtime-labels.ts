@@ -11,6 +11,7 @@ export const runtimeDisplayOrder = [
   'gemini',
   'workbuddy',
   'qwen-code',
+  'trae',
   'dsh',
 ] as const satisfies readonly InstallableHarnessKind[];
 
@@ -25,6 +26,7 @@ export const harnessLabels = {
   gemini: 'Gemini CLI',
   workbuddy: 'WorkBuddy',
   'qwen-code': 'Qwen Code',
+  trae: 'TRAE CLI',
 };
 
 export const runtimeIcons = {
@@ -38,6 +40,7 @@ export const runtimeIcons = {
   gemini: './source-gemini.svg',
   workbuddy: './source-workbuddy.svg',
   'qwen-code': './source-qwen.svg',
+  trae: './source-trae.svg',
 };
 
 const runtimeSearchAliases: Partial<Record<InstallableHarnessKind, string[]>> = {
@@ -51,6 +54,7 @@ const runtimeSearchAliases: Partial<Record<InstallableHarnessKind, string[]>> = 
     zhCN['settings.runtime.workBuddyVendor'],
   ],
   dsh: ['deepseek'],
+  trae: ['traecli'],
 };
 
 export function runtimeSearch(query: string) {

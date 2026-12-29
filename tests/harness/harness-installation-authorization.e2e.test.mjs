@@ -221,6 +221,7 @@ test('zero-profile Runtime separates installation privileges from account-scoped
     workbuddy: false,
     dsh: false,
     'qwen-code': false,
+    trae: false,
     canManage: false,
   });
   assert.equal((await request(member.token, '/codex')).status, 403);
@@ -565,12 +566,14 @@ test('the desktop proxy supports Antigravity setup and WorkBuddy and Claude Code
   const workBuddyEntry = { command: process.execPath, args: ['codebuddy'], version: '2.191.3' };
   let claudeInstalled = false;
   let qwenInstalled = false;
+  let traeInstalled = false;
   const claudeEntry = { command: "/test/Ada's tools/claude.exe", args: [], version: '2.1.348' };
   let qwenEntry = {
     command: "/test/Ada's tools/node",
     args: ["/test/Ada's tools/qwen/cli-entry.js"],
     version: '0.30.9',
   };
+  let traeEntry = { command: "/test/Ada's tools/traecli", args: [], version: '0.226.0' };
   const installations = {
     cancelInstall: async (kind, attemptId) => kind === 'workbuddy' && attemptId === 'download-id',
     discover: async (kind) => {
@@ -580,6 +583,7 @@ test('the desktop proxy supports Antigravity setup and WorkBuddy and Claude Code
       if (kind === 'claude-code' && claudeInstalled) return claudeEntry;
       if (kind === 'workbuddy' && workBuddyInstalled) return workBuddyEntry;
       if (kind === 'qwen-code' && qwenInstalled) return qwenEntry;
+      if (kind === 'trae' && traeInstalled) return traeEntry;
       return undefined;
     },
     install: async (kind) => {
@@ -595,6 +599,10 @@ test('the desktop proxy supports Antigravity setup and WorkBuddy and Claude Code
       if (kind === 'qwen-code') {
         qwenInstalled = true;
         return qwenEntry;
+      }
+      if (kind === 'trae') {
+        traeInstalled = true;
+        return traeEntry;
       }
       return { version: '1.5.26' };
     },
@@ -731,5 +739,33 @@ test('the desktop proxy supports Antigravity setup and WorkBuddy and Claude Code
   assert.equal(
     (await client.harnessInstallation('qwen-code')).qwenCodeSignInCommand,
     process.platform === 'win32' ? "& '/test/qwen'" : "'/test/qwen'",
+  );
+
+  assert.equal((await request(member.token, '/trae/install', {})).status, 403);
+  assert.deepEqual(await client.installHarness('trae'), { version: '0.226.0' });
+  const expectedTraeManaged =
+    process.platform === 'win32'
+      ? "& '/test/Ada''s tools/traecli' login"
+      : "'/test/Ada'\\''s tools/traecli' login";
+  for (const status of [
+    await client.harnessInstallation('trae'),
+    await client.harnessInstallations(),
+  ]) {
+    assert.equal(status.trae, true);
+    assert.equal(status.traeSignInCommand, expectedTraeManaged);
+    assert.equal(status.traeLoginStatus, 'unknown');
+    assert.equal(status.traeModelStatus, 'unknown');
+  }
+  for (const path of ['', '/trae/status']) {
+    const { body } = await request(member.token, path);
+    assert.equal(body.trae, true);
+    assert.ok(!('traeSignInCommand' in body));
+    assert.ok(!('traeLoginStatus' in body));
+    assert.ok(!('traeModelStatus' in body));
+  }
+  traeEntry = { command: '/test/traecli', args: [], version: '0.226.0' };
+  assert.equal(
+    (await client.harnessInstallation('trae')).traeSignInCommand,
+    process.platform === 'win32' ? "& '/test/traecli' login" : "'/test/traecli' login",
   );
 });

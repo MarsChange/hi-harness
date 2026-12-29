@@ -145,6 +145,15 @@ const schema = z.strictObject({
       }),
       z.strictObject({
         profileId: z.string().regex(/^[a-zA-Z0-9_-]{1,100}$/),
+        kind: z.literal('trae'),
+        scope: scope.optional(),
+        cwd: filePath,
+        model: z.string().optional(),
+        command: z.string().optional(),
+        commandArgs: z.array(z.string()).optional(),
+      }),
+      z.strictObject({
+        profileId: z.string().regex(/^[a-zA-Z0-9_-]{1,100}$/),
         kind: z.literal('claude-code'),
         scope: scope.optional(),
         cwd: filePath,
@@ -300,7 +309,8 @@ export async function assembleRuntime(
               kind === 'workbuddy' ||
               kind === 'claude-code' ||
               kind === 'dsh' ||
-              kind === 'qwen-code',
+              kind === 'qwen-code' ||
+              kind === 'trae',
           )
           .map((kind) => ({ profileId: kind, kind, cwd: dirname(resolve(configurationPath)) }));
       const configuredProfiles = raw.profiles as unknown[];
@@ -338,7 +348,8 @@ export async function assembleRuntime(
         profile.kind === 'antigravity' ||
         profile.kind === 'gemini' ||
         profile.kind === 'workbuddy' ||
-        profile.kind === 'qwen-code'
+        profile.kind === 'qwen-code' ||
+        profile.kind === 'trae'
       ) {
         profile.cwd = resolveConfigPath(profile.cwd, base);
         if (profile.command !== undefined) profile.command = resolveCommand(profile.command, base);
@@ -403,6 +414,7 @@ export async function assembleRuntime(
         profile.kind === 'workbuddy' ||
         profile.kind === 'claude-code' ||
         profile.kind === 'qwen-code' ||
+        profile.kind === 'trae' ||
         profile.kind === 'opencode' ||
         profile.kind === 'openclaw',
       nativeHistory: profile.kind === 'codex' || profile.kind === 'pi' || profile.kind === 'dsh',
@@ -482,7 +494,8 @@ export async function assembleRuntime(
       profile.kind === 'antigravity' ||
       profile.kind === 'gemini' ||
       profile.kind === 'workbuddy' ||
-      profile.kind === 'qwen-code'
+      profile.kind === 'qwen-code' ||
+      profile.kind === 'trae'
     )
       profiles.push({
         ...common,
@@ -1178,7 +1191,8 @@ export async function assembleRuntime(
           profile?.driver.kind === 'workbuddy' ||
           profile?.driver.kind === 'claude-code' ||
           profile?.driver.kind === 'dsh' ||
-          profile?.driver.kind === 'qwen-code'
+          profile?.driver.kind === 'qwen-code' ||
+          profile?.driver.kind === 'trae'
             ? profile.driver.options.cwd
             : profile?.driver.kind === 'opencode'
               ? profile.driver.options.directory

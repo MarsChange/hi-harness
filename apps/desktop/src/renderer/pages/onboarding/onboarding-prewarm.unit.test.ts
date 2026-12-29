@@ -68,6 +68,7 @@ test('beginAgentScan batches /v1/runtime-profiles?view=selection and falls back 
     { kind: 'workbuddy', desktopMain: undefined },
     { kind: 'dsh', desktopMain: undefined },
     { kind: 'qwen-code', desktopMain: undefined },
+    { kind: 'trae', desktopMain: undefined },
   ];
   const calls: Array<{
     kind: RuntimeKind | undefined;

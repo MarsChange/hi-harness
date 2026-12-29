@@ -107,7 +107,8 @@ function needsProfileProbe(kind: RuntimeKind) {
     kind === 'gemini' ||
     kind === 'antigravity' ||
     kind === 'workbuddy' ||
-    kind === 'qwen-code'
+    kind === 'qwen-code' ||
+    kind === 'trae'
   );
 }
 
@@ -929,6 +930,14 @@ function AgentSelection({
             version: incompatible.version,
           });
         if (signIn) return t('settings.codexAccount.signedOut');
+        if (kind === 'trae' && installed.traeLoginStatus === 'signed_out')
+          return t('settings.codexAccount.signedOut');
+        if (
+          kind === 'trae' &&
+          installed.traeLoginStatus === 'signed_in' &&
+          installed.traeModelStatus === 'unavailable'
+        )
+          return t('settings.harnessSettings.traeNoCliAccess');
         if (missing && estimate) return Math.round(estimate / 1e6) + ' MB';
         if (missing || installed[kind] === false) return t('settings.onboarding.notInstalled');
         return canConnect

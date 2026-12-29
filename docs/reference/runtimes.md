@@ -1,6 +1,6 @@
 # Runtime support
 
-hi harness v1.3.0 includes eight harness drivers. OpenCode 1.x and 2.x share one driver. Choose any of the eight for Main Chat once you’ve set it up.
+hi harness v1.3.0 includes eight harness drivers. Development builds from `main` also include TRAE CLI (`traecli`) and WorkBuddy. OpenCode 1.x and 2.x share one driver. Choose any of them for Main Chat once you’ve set it up.
 
 ![hi bot and the harnesses you can use for Main Chat.](../assets/readme/hero-en.webp)
 
@@ -24,8 +24,14 @@ Driver selection makes a runtime available for configuration. Its live capabilit
 | Google Antigravity CLI | `agy` with an existing CLI sign-in or a Gemini API key.                                                        | `packages/harness-driver-antigravity` |
 | DeepSeek Harness       | The `dsh` CLI with a model provider and credentials configured.                                                | `packages/harness-driver-dsh`         |
 | Gemini CLI             | `gemini` with an existing CLI sign-in or a Gemini API key.                                                     | `packages/harness-driver-gemini`      |
+| TRAE CLI               | The `traecli` CLI with an existing sign-in and organization CLI access.                                        | `packages/harness-driver-trae`        |
+| WorkBuddy              | A compatible CLI signed in to WorkBuddy on a local, single-account Runtime.                                    | `packages/harness-driver-workbuddy`   |
 
 See the [v1.3.0 driver list](https://github.com/hi-harness/hi-harness/blob/v1.3.0/distributions/public/harness.build.json). For a custom build, check `distributions/public/harness.build.json` in your checkout.
+
+## TRAE CLI
+
+Development builds from `main` add the TRAE CLI driver (`packages/harness-driver-trae`) over ACP (`traecli acp serve`). TRAE CLI reuses the sign-in and configuration in `~/.trae/traecli.toml` and `~/.trae/cli/auth.json`. Run `traecli login` on the Runtime host to sign in. The Runtime can install a private copy of TRAE CLI 0.226.0 without changing the system `PATH`.
 
 ## WorkBuddy
 
