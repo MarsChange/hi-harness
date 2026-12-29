@@ -18,25 +18,36 @@ const lost = () => new AcpTransportError('runtime_connection_lost', 'WorkBuddy c
 const timeout = () => new AcpTransportError('runtime_timeout', 'WorkBuddy request timed out');
 const maxBytes = 16 * 1024 * 1024;
 
+export class WorkBuddyModelError extends AcpRpcError {
+  readonly reason = 'model_request_rejected';
+}
+
 // Do not include native diagnostics, account details or URLs in errors sent to the host.
 function rpcError(raw: Frame) {
   const code = typeof raw.code === 'number' ? raw.code : -32000;
   const text = [raw.message, asAcpRecord(raw.data)?.details]
     .filter((v) => typeof v === 'string')
     .join(' ');
-  const message = /authenticat|login|unauthoriz|登录/i.test(text)
-    ? 'WorkBuddy login required'
-    : /\bInvalid mode: (?:auto|fullAccess)\b/i.test(text)
-      ? 'WorkBuddy mode unavailable'
-      : /quota|credit|exhausted|额度|积分|余额/i.test(text)
-        ? 'WorkBuddy quota exhausted'
-        : /rate.limit|too many requests|限流/i.test(text)
-          ? 'WorkBuddy rate limited'
-          : /model.*(unavailable|not found|unsupported)|模型不可用/i.test(text)
-            ? 'WorkBuddy model unavailable'
-            : 'WorkBuddy ACP request failed';
-  return new AcpRpcError(code, message);
+  if (/authenticat|login|unauthoriz|登录/i.test(text))
+    return new AcpRpcError(code, 'WorkBuddy login required');
+  if (/\bInvalid mode: (?:auto|fullAccess)\b/i.test(text))
+    return new AcpRpcError(code, 'WorkBuddy mode unavailable');
+  if (/quota|credit|exhausted|额度|积分|余额/i.test(text))
+    return new AcpRpcError(code, 'WorkBuddy quota exhausted');
+  if (/rate.limit|too many requests|限流/i.test(text))
+    return new AcpRpcError(code, 'WorkBuddy rate limited');
+  if (/thought[_ ]level|reasoning[_ ]effort|推理强度/i.test(text))
+    return new WorkBuddyModelError(code, 'WorkBuddy reasoning effort unavailable');
+  if (
+    /model.*(unavailable|not found|unsupported|disabled)|(?:not entitled to|unsupported|invalid) (?:this )?model\b|模型不可用|无权使用该模型/i.test(
+      text,
+    )
+  )
+    return new WorkBuddyModelError(code, 'WorkBuddy model unavailable');
+  return new AcpRpcError(code, 'WorkBuddy ACP request failed');
 }
+
+export const isAuto = (id: string) => id.trim().toLowerCase() === 'auto';
 
 export class WorkBuddyClient implements AcpConnection {
   onNotification?: (method: string, params: unknown) => void;
@@ -205,23 +216,41 @@ export class WorkBuddyClient implements AcpConnection {
     }
   }
 
-  // The Lite bundle initially exposes an offline Auto catalog. Wait for account
-  // models before creating or loading a session, without changing the selected model.
-  private async waitForCatalog() {
+  private disabledModels = new Set<string>();
+  catalogHasAuto = false;
+  canSelectModel(id: string) {
+    return !isAuto(id) && !this.disabledModels.has(id);
+  }
+
+  // Lite's offline catalog includes named models alongside Auto. A mixed
+  // catalog is ready only when Lite resolves an enabled, concrete model.
+  async waitForCatalog() {
     const signal = AbortSignal.any([this.lifetime.signal, AbortSignal.timeout(12000)]);
     try {
       for (let delay = 150; ; delay = Math.min(delay * 2, 1500)) {
         const resp = await this.send('/model-variants/lite', 'GET', undefined, signal);
         const body = asAcpRecord(await resp.json());
-        const models = asAcpRecord(body?.data)?.models;
+        const data = asAcpRecord(body?.data);
+        const models = data?.models;
         if (!Array.isArray(models)) throw lost();
-        if (
-          models.some((model) => {
-            const id = asAcpRecord(model)?.id;
-            return typeof id === 'string' && id.trim() && id !== 'auto';
-          })
-        )
-          return;
+        const effective =
+          typeof data?.effectiveModelId === 'string' ? data.effectiveModelId.trim() : '';
+        const enabled = new Set<string>();
+        let hasAuto = false;
+        const disabled = new Set<string>();
+        for (const item of models) {
+          const model = asAcpRecord(item);
+          if (typeof model?.id !== 'string' || !model.id.trim()) continue;
+          const id = model.id.trim();
+          if (isAuto(id)) hasAuto = true;
+          else if (model.disabled === true) disabled.add(id);
+          else enabled.add(id);
+        }
+        if (enabled.size && !isAuto(effective) && (!hasAuto || enabled.has(effective))) {
+          this.disabledModels = disabled;
+          this.catalogHasAuto = hasAuto;
+          return enabled;
+        }
         await wait(delay, undefined, { signal });
       }
     } catch {

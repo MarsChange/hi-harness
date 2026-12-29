@@ -16,7 +16,7 @@ import type {
   RunFailureReason,
 } from '@hi-harness/harness-adapter/driver';
 import type { WorkBuddyOptions } from './contract.js';
-import { WorkBuddyClient } from './http-client.js';
+import { isAuto, WorkBuddyClient, WorkBuddyModelError } from './http-client.js';
 
 export type { WorkBuddyOptions };
 
@@ -36,6 +36,25 @@ async function select(client: WorkBuddyClient, sessionId: string, configId: stri
   // A later config update may already have superseded the reply.
   if (option(client.config, configId)?.currentValue !== value)
     throw new Error('WorkBuddy configuration change unconfirmed');
+}
+
+// The CLI can briefly serve a cached online Lite catalog, then return offline
+// options from session/new. Refresh only the model config, never the session or prompt.
+async function refreshOfflineOptions(client: WorkBuddyClient, id: string, requested?: string) {
+  const config = option(client.config, 'model');
+  if (client.catalogHasAuto || !choices(config).some(isAuto)) return false;
+  const enabled = await client.waitForCatalog();
+  const current = config?.currentValue;
+  // Only discovery and legacy Auto selections can use the account default.
+  const model =
+    requested ?? (current && enabled.has(current) ? current : enabled.values().next().value);
+  if (!model || !enabled.has(model))
+    throw new WorkBuddyModelError(-32602, 'WorkBuddy model unavailable');
+  await select(client, id, 'model', model);
+  const refreshed = choices(option(client.config, 'model'));
+  if (!refreshed.includes(model) || (!client.catalogHasAuto && refreshed.some(isAuto)))
+    throw new WorkBuddyModelError(-32602, 'WorkBuddy model unavailable');
+  return true;
 }
 
 export class WorkBuddyDriver extends AcpSessionDriver {
@@ -219,8 +238,7 @@ export class WorkBuddyDriver extends AcpSessionDriver {
     await super.dispose();
   }
   protected override mapFailureReason(error: unknown): RunFailureReason {
-    if (error instanceof AcpRpcError && error.message === 'WorkBuddy model unavailable')
-      return 'model_request_rejected';
+    if (error instanceof WorkBuddyModelError) return error.reason;
     return super.mapFailureReason(error);
   }
   protected override async resolveDiscoveredModels(
@@ -229,19 +247,22 @@ export class WorkBuddyDriver extends AcpSessionDriver {
     client: AcpConnection,
   ) {
     if (!(client instanceof WorkBuddyClient)) throw new Error('Invalid WorkBuddy connection');
-    const models = extractAcpModels(result);
+    if (
+      (await refreshOfflineOptions(client, result.sessionId)) ||
+      result.models?.availableModels?.some((model) => isAuto(model.modelId))
+    )
+      result = { sessionId: result.sessionId, configOptions: client.config ?? [] };
+    const models = extractAcpModels(result).filter((model) => client.canSelectModel(model.id));
     // Only touch the disposable discovery session. Effort choices depend on the active model.
     const deadline = Date.now() + 10000;
-    const unavailable = new Set<string>();
+    const available = [];
     for (const model of models) {
       if (Date.now() >= deadline) break;
       if (option(client.config, 'model')?.currentValue !== model.id) {
         try {
           await select(client, result.sessionId, 'model', model.id);
         } catch (error) {
-          if (!(error instanceof AcpRpcError && error.message === 'WorkBuddy model unavailable'))
-            throw error;
-          unavailable.add(model.id);
+          if (!(error instanceof WorkBuddyModelError)) throw error;
           continue;
         }
       }
@@ -252,8 +273,12 @@ export class WorkBuddyDriver extends AcpSessionDriver {
         if (thought?.currentValue && efforts.includes(thought.currentValue))
           model.defaultReasoningEffort = thought.currentValue;
       }
+      available.push(model);
     }
-    return { models: models.filter((model) => !unavailable.has(model.id)), cacheable: false };
+    // ACP can still report "auto" as current after its available models have updated.
+    if (available.length && !available.some((model) => model.isDefault))
+      available[0]!.isDefault = true;
+    return { models: available, cacheable: false };
   }
   protected override async applySelection(
     client: AcpConnection,
@@ -263,17 +288,24 @@ export class WorkBuddyDriver extends AcpSessionDriver {
     if (!(client instanceof WorkBuddyClient)) throw new Error('Invalid WorkBuddy connection');
     const before = option(client.config, 'model')?.currentValue;
     const previous = option(client.config, 'thought_level')?.currentValue;
-    const apply = async (model: string, effort?: string) => {
-      if (!choices(option(client.config, 'model')).includes(model))
-        throw new Error('WorkBuddy model unavailable');
-      if (option(client.config, 'model')?.currentValue !== model)
-        await select(client, id, 'model', model);
+    const apply = async (requested: string, effort?: string) => {
+      // Older Main chats may have persisted Lite's placeholder as their default.
+      // Never substitute another model for a concrete user selection.
+      const explicit = isAuto(requested) ? undefined : requested;
+      await refreshOfflineOptions(client, id, explicit);
+      const config = option(client.config, 'model');
+      const ids = choices(config).filter((id) => client.canSelectModel(id));
+      const current = config?.currentValue;
+      const model = explicit ?? (current && ids.includes(current) ? current : ids[0]);
+      if (!model || !ids.includes(model))
+        throw new WorkBuddyModelError(-32602, 'WorkBuddy model unavailable');
+      if (current !== model) await select(client, id, 'model', model);
       const thought = option(client.config, 'thought_level');
       if (!thought && !effort) return;
       const value =
         effort ?? (choices(thought).includes('enabled') ? 'enabled' : thought?.currentValue);
       if (!value || !choices(thought).includes(value))
-        throw new Error('WorkBuddy reasoning effort unavailable');
+        throw new WorkBuddyModelError(-32602, 'WorkBuddy reasoning effort unavailable');
       if (thought?.currentValue !== value) await select(client, id, 'thought_level', value);
       if (option(client.config, 'model')?.currentValue !== model)
         throw new Error('WorkBuddy model change unconfirmed');

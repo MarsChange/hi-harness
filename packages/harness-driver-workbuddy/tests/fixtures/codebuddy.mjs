@@ -33,7 +33,15 @@ let stream, sessionId, mcp, inFlight;
 let model = 'fast',
   effort = 'enabled',
   mode = ['unsafe', 'reject-auto', 'ignore-mode'].includes(scenario) ? 'fullAccess' : 'default',
-  warming = scenario === 'cold';
+  catalogReady = false;
+const offlineModels = [{ id: 'auto' }, { id: 'glm-5.0-turbo' }, { id: 'kimi-k2.5' }];
+const pendingCatalogs = [];
+if (scenario === 'cold') {
+  pendingCatalogs.push({ models: [{ id: 'auto' }] }, { models: offlineModels });
+}
+if (scenario === 'cold' || scenario === 'login')
+  pendingCatalogs.push({ effectiveModelId: 'auto', models: offlineModels });
+let staleOptions = scenario === 'flash';
 const options = (id, currentValue, values) => ({
   id,
   type: 'select',
@@ -41,10 +49,35 @@ const options = (id, currentValue, values) => ({
   options: values.map((value) => ({ name: value, value })),
 });
 function config() {
+  if (staleOptions)
+    return {
+      configOptions: [
+        options(
+          'model',
+          model,
+          offlineModels.map((m) => m.id),
+        ),
+        options('thought_level', effort, ['low', 'high', 'enabled']),
+      ],
+    };
   return {
     configOptions: [
-      options('model', model, ['fast', 'deep']),
-      options('thought_level', effort, model === 'deep' ? ['low', 'high', 'enabled'] : ['enabled']),
+      options(
+        'model',
+        model,
+        scenario === 'flash'
+          ? ['fast', 'hy4.1-flash', 'hy4.1-flash-paid', 'deep']
+          : ['fast', 'deep'],
+      ),
+      options(
+        'thought_level',
+        effort,
+        model === 'deep'
+          ? ['low', 'high', 'enabled']
+          : model === 'hy4.1-flash'
+            ? ['high', 'enabled']
+            : ['enabled'],
+      ),
     ],
   };
 }
@@ -114,13 +147,25 @@ const server = createServer(async (req, res) => {
     return json({ sessionId: req.url.split('/')[4] });
   }
   if (req.url === '/api/v1/model-variants/lite') {
-    const models =
-      scenario === 'partial'
-        ? [{ id: 'auto' }, { id: 'fast' }]
-        : [{ id: warming ? 'auto' : 'fast' }];
-    json({ models });
-    warming = false;
-    return;
+    if (pendingCatalogs.length) return json(pendingCatalogs.shift());
+    catalogReady = true;
+    if (scenario === 'partial')
+      return json({ effectiveModelId: 'fast', models: [{ id: 'auto' }, { id: 'fast' }] });
+    if (scenario === 'flash')
+      return json({
+        effectiveModelId: 'hy4.1-flash',
+        models: [
+          { id: 'fast' },
+          {
+            id: 'hy4.1-flash',
+            name: 'Hy4.1 flash',
+            disabled: existsSync(join(directory, 'revoke-flash')),
+          },
+          { id: 'hy4.1-flash-paid', name: 'Hy4.1 flash', disabled: true },
+          { id: 'deep' },
+        ],
+      });
+    return json({ models: [{ id: 'fast' }] });
   }
   assert.equal(req.url, '/api/v1/acp');
   if (req.method === 'DELETE') {
@@ -204,7 +249,13 @@ const server = createServer(async (req, res) => {
     case 'session/new':
     case 'session/load': {
       if (scenario === 'shell') assert.equal(process.env.HH_VALUE, 'session');
-      assert.equal(warming, false);
+      assert.equal(catalogReady, true);
+      // A cached online Lite response can be followed by offline ACP options.
+      if (staleOptions) {
+        catalogReady = false;
+        pendingCatalogs.push({ effectiveModelId: 'auto', models: offlineModels });
+      }
+      if (scenario === 'cold') model = 'auto';
       sessionId = params.sessionId ?? randomUUID();
       mcp = params.mcpServers[0];
       if (
@@ -232,6 +283,9 @@ const server = createServer(async (req, res) => {
       if (params.value === 'deep' && scenario === 'expired-catalog')
         return error('Authentication required');
       if (params.configId === 'model') {
+        assert.ok(catalogReady);
+        assert.notEqual(params.value, 'hy4.1-flash-paid');
+        staleOptions = false;
         model = params.value;
         effort = scenario === 'config-after-reply' && model === 'deep' ? 'high' : 'enabled';
       } else if (params.configId === 'thought_level' && scenario !== 'unconfirmed')
@@ -308,6 +362,9 @@ const server = createServer(async (req, res) => {
       if (input.endsWith('QUOTA')) return error('quota exhausted: private-details');
       if (input.endsWith('EXPIRED')) return error('Authentication required: private-details');
       if (input.endsWith('UNAVAILABLE')) return error('Model unavailable: private-details');
+      if (input.endsWith('ENTITLEMENT'))
+        return error('Not entitled to this model: private-details');
+      if (input.endsWith('THOUGHT')) return error('Unsupported thought_level: private-details');
       if (input.endsWith('WAIT')) {
         inFlight = { response: res, finish };
         update('streaming');

@@ -1265,6 +1265,46 @@ test('WorkBuddy side chat uses the verified original CLI after a history miss an
   assert.equal(methods.filter((m) => m === 'session/prompt').length, 4);
 });
 
+test('WorkBuddy reports a model revoked after selection without dispatching or switching to a paid variant', async (t) => {
+  const root = await mkdtemp(join(tmpdir(), 'hh-workbuddy-flash-'));
+  const kind = 'workbuddy';
+  const script = fileURLToPath(
+    new URL(
+      '../../packages/harness-driver-workbuddy/tests/fixtures/codebuddy.mjs',
+      import.meta.url,
+    ),
+  );
+  const client = await startClient(
+    t,
+    root,
+    [{ profileId: kind, kind, cwd: root }],
+    {
+      discover: async (name) =>
+        name === kind
+          ? { command: process.execPath, args: [script, root, 'flash'], version: '2.185.0' }
+          : undefined,
+    },
+    { main: { toolNames: [] } },
+  );
+  const main = await client.main(kind);
+  assert.equal(main.model.id, 'fast');
+  const model = { id: 'hy4.1-flash' };
+  await client.selectRuntime(main.conversationId, { profileId: kind, model });
+  await writeFile(join(root, 'revoke-flash'), '');
+  await client.send(main.conversationId, 'hello', 'flash-disabled');
+  const failed = await t.waitFor(
+    async () => {
+      const chat = await client.get(main.conversationId);
+      assert.equal(chat.status, 'failed');
+      return chat;
+    },
+    { timeout: 12000 },
+  );
+  assert.equal(failed.failureReason, 'model_request_rejected');
+  assert.equal(failed.model.id, model.id);
+  assert.ok(!(await readFile(join(root, 'methods'), 'utf8')).includes('session/prompt'));
+});
+
 test('WorkBuddy rebuilds Main and Goal from hi harness history and resumes only the native side chat after restart', async (t) => {
   const root = await mkdtemp(join(tmpdir(), 'hh-workbuddy-chat-'));
   const kind = 'workbuddy';

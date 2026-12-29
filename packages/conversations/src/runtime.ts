@@ -2116,7 +2116,8 @@ export function createRuntimeConversationService(options: RuntimeConversationOpt
         : undefined) ??
       (latest?.state === 'failed' && !latest.runId
         ? latest.reason === 'runtime_session_busy' ||
-          latest.reason === 'runtime_session_validation_unavailable'
+          latest.reason === 'runtime_session_validation_unavailable' ||
+          latest.reason === 'model_request_rejected'
           ? latest.reason
           : 'runtime_preparation_failed'
         : undefined);

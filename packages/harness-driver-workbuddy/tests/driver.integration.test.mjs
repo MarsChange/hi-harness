@@ -63,6 +63,14 @@ test('waits for account models, switches effort and restores the exact native se
   assert.equal((await f.methods()).filter((m) => m === 'session/new').length, before);
 });
 
+test('a saved Auto placeholder follows the account default while a missing explicit model is rejected', async (t) => {
+  const h = (await fixture(t, 'cold')).make();
+  const s = await h.createConversation({ model: { id: 'auto' } });
+  assert.equal((await h.run(s.id, 'hello')).text, 'fast/enabled/default');
+  await assert.rejects(h.setSessionModel(s.id, { id: 'glm-5.0-turbo' }), /model unavailable/);
+  assert.equal((await h.run(s.id, 'next')).text, 'fast/enabled/default');
+});
+
 test('WorkBuddy applies the host shell in the session directory and releases it on disposal', async (t) => {
   const f = await fixture(t, 'shell');
   let disposed = 0;
@@ -205,6 +213,8 @@ test('streaming cancellation allows the next turn and errors are sanitized', asy
     ['QUOTA', 'model_quota_exhausted'],
     ['EXPIRED', 'model_authorization_failed'],
     ['UNAVAILABLE', 'model_request_rejected'],
+    ['ENTITLEMENT', 'model_request_rejected'],
+    ['THOUGHT', 'model_request_rejected'],
   ]) {
     const result = await h.run(s.id, input);
     assert.equal(result.failureReason, reason);
@@ -258,7 +268,7 @@ test('checks effective permission again after native drift and rejects an empty 
   assert.ok(!(await silent.methods()).includes('session/prompt'));
 });
 
-test('catalog with Auto first tolerates a rejected model and propagates account failures', async (t) => {
+test('a ready catalog with Auto first tolerates a rejected model and propagates account failures', async (t) => {
   const h = (await fixture(t, 'partial')).make();
   assert.deepEqual(
     (await h.listModels()).map((m) => m.id),
@@ -266,6 +276,34 @@ test('catalog with Auto first tolerates a rejected model and propagates account 
   );
   const expired = (await fixture(t, 'expired-catalog')).make();
   await assert.rejects(expired.listModels(), /login required/);
+});
+
+test('uses the enabled Flash variant and its own reasoning levels across model switches', async (t) => {
+  const f = await fixture(t, 'flash');
+  const h = f.make();
+  const models = await h.listModels();
+  assert.deepEqual(
+    models.map((m) => m.id),
+    ['fast', 'hy4.1-flash', 'deep'],
+  );
+  assert.equal(models.find((m) => m.isDefault).id, 'fast');
+  assert.deepEqual(models[1].reasoningEfforts, ['high', 'enabled']);
+  const s = await h.createConversation({ model: { id: 'fast' } });
+  const flash = { id: 'hy4.1-flash' };
+  await h.setSessionModel(s.id, flash);
+  assert.equal((await h.run(s.id, 'flash')).text, 'hy4.1-flash/enabled/default');
+  await h.setSessionModel(s.id, { id: 'deep', reasoningEffort: 'low' });
+  await assert.rejects(
+    h.setSessionModel(s.id, { ...flash, reasoningEffort: 'low' }),
+    /effort unavailable/,
+  );
+  await assert.rejects(h.setSessionModel(s.id, { id: 'hy4.1-flash-paid' }), /model unavailable/);
+  assert.equal((await h.run(s.id, 'rollback')).text, 'deep/low/default');
+  await h.setSessionModel(s.id, { ...flash, reasoningEffort: 'high' });
+  assert.equal((await h.run(s.id, 'flash again')).text, 'hy4.1-flash/high/default');
+  const fresh = await h.createConversation({ model: flash });
+  assert.equal((await h.run(fresh.id, 'fresh')).text, 'hy4.1-flash/enabled/default');
+  assert.equal((await f.methods()).filter((m) => m === 'session/prompt').length, 4);
 });
 
 for (const scenario of ['retry-load', 'cancel-timeout']) {
