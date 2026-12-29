@@ -13,6 +13,7 @@ export const runtimeDisplayOrder = [
   'qwen-code',
   'trae',
   'dsh',
+  'kimi',
 ] as const satisfies readonly InstallableHarnessKind[];
 
 export const harnessLabels = {
@@ -27,9 +28,10 @@ export const harnessLabels = {
   workbuddy: 'WorkBuddy',
   'qwen-code': 'Qwen Code',
   trae: 'TRAE CLI',
+  kimi: 'Kimi Code CLI',
 };
 
-export const runtimeIcons = {
+export const runtimeIcons: Record<keyof typeof harnessLabels, string> = {
   dsh: './source-deepseek.svg',
   pi: './source-pi.svg',
   codex: './source-codex.png',
@@ -41,6 +43,7 @@ export const runtimeIcons = {
   workbuddy: './source-workbuddy.svg',
   'qwen-code': './source-qwen.svg',
   trae: './source-trae.svg',
+  kimi: './source-kimi.svg',
 };
 
 const runtimeSearchAliases: Partial<Record<InstallableHarnessKind, string[]>> = {
@@ -55,6 +58,7 @@ const runtimeSearchAliases: Partial<Record<InstallableHarnessKind, string[]>> = 
   ],
   dsh: ['deepseek'],
   trae: ['traecli'],
+  kimi: ['moonshot'],
 };
 
 export function runtimeSearch(query: string) {
@@ -69,4 +73,10 @@ export function runtimeSearch(query: string) {
     );
   }
   return { term, matches };
+}
+
+export function runtimeIcon(kind: string): string | undefined {
+  return Object.hasOwn(runtimeIcons, kind)
+    ? runtimeIcons[kind as keyof typeof runtimeIcons]
+    : undefined;
 }

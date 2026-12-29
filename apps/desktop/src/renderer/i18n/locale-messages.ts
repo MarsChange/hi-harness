@@ -1446,6 +1446,31 @@ export const zhCN = {
     '如需登录，请在服务主机终端运行下面的命令，然后点击「重新检测」。',
   'settings.harnessSettings.traeNoCliAccess':
     'TRAE CLI 已登录，但当前账号没有可用的 CLI 模型或权限。请联系组织管理员确认 TRAE CLI 访问权限。',
+  'settings.harnessSettings.usesYourConfiguredKimi':
+    '使用服务主机上的 Kimi Code CLI（kimi）及其登录状态和模型。',
+  'settings.harnessSettings.kimiCliMissing':
+    '服务主机上未检测到可用的 Kimi Code CLI。可在此安装，或在服务主机安装后点击「重新检测」。',
+  'settings.harnessSettings.kimiAuthRequired':
+    'Kimi Code CLI 需要登录或确认账号权限。请点击「登录 Kimi」或在终端运行 kimi login，并确认订阅状态。',
+  'settings.harnessSettings.kimiSignIn':
+    '可在浏览器中直接登录 Kimi；若连接到远端或无桌面环境的主机，可在终端运行以下命令后点击「重新检测」。',
+  'settings.harnessSettings.kimiLoginButton': '登录 Kimi',
+  'settings.harnessSettings.kimiReloginButton': '重新登录',
+  'settings.harnessSettings.kimiLoginPending': '请在浏览器中完成登录…',
+  'settings.harnessSettings.kimiLoginFailed':
+    '未能完成 Kimi 登录。请检查浏览器授权和账号权限后重试，或在终端运行 kimi login。',
+  'settings.harnessSettings.kimiRegionLabel': '账号区域',
+  'settings.harnessSettings.kimiRegionCn': '中国大陆（kimi.com）',
+  'settings.harnessSettings.kimiRegionGlobal': '国际站（kimi.ai）',
+  'settings.harnessSettings.kimiDeviceFallback':
+    '若浏览器未自动打开，可手动打开授权链接并输入授权码：',
+  'settings.harnessSettings.kimiOpenVerificationUrl': '打开授权页面 ↗',
+  'settings.harnessSettings.kimiDeviceCodeLabel': '授权码',
+  'settings.harnessSettings.kimiCopyCode': '复制授权码',
+  'settings.harnessSettings.kimiCopyCommand': '复制命令',
+  'settings.harnessSettings.kimiDocsLink': '查看 Kimi Code CLI 文档 ↗',
+  'settings.harnessSettings.kimiModelDiscoveryNote':
+    '成功列出模型不代表当前账号一定可以发起对话；如首次发送提示授权失败，请检查登录状态和订阅权限。',
   'settings.harnessSettings.cliInstalled': '{runtime} CLI 已安装。',
   'settings.harnessSettings.antigravitySignIn':
     '可沿用已有登录。如需登录，在服务主机运行 agy acp --login，然后重新检查。',
@@ -2481,6 +2506,7 @@ export const zhCN = {
   'settings.onboarding.checking': '检测中',
   'settings.onboarding.unverified': '待核实',
   'settings.onboarding.needsConfiguration': '需配置',
+  'settings.onboarding.needsSignIn': '需登录',
   'settings.onboarding.notInstalled': '未安装',
   'settings.onboarding.installFirst': '请先安装 {name}',
   'settings.onboarding.disconnected': '未接入',
@@ -3193,6 +3219,8 @@ export const zhCN = {
   'desktop.chat.historySummaryOnlyNotice': '正在续接原生会话；此前的历史聊天原文未导入。',
   'desktop.chat.quota': '模型额度已用完，请换一个可用模型',
   'desktop.chat.authorization': '模型授权失败，请检查模型凭据或访问权限',
+  'desktop.chat.kimiAuthorization':
+    'Kimi Code CLI 授权失败。请在服务主机运行 kimi login，并确认当前账号的订阅或访问权限。',
   'desktop.chat.rateLimit': '模型请求受到限流，请稍后重试或换一个模型',
   'desktop.chat.contextLength': '会话内容超出模型容量，请缩短输入或换一个模型',
   'desktop.chat.modelUnavailable': '模型服务暂时不可用，请稍后重试或换一个模型',
@@ -3362,6 +3390,7 @@ export const zhCN = {
   'desktop.modelPicker.switchRuntime': '切换到 {name}',
   'desktop.modelPicker.effort.default': '默认',
   'desktop.modelPicker.effort.off': '关闭',
+  'desktop.modelPicker.effort.on': '开启',
   'desktop.modelPicker.effort.none': '关闭',
   'desktop.modelPicker.effort.minimal': '极低',
   'desktop.modelPicker.effort.low': '低',
@@ -3615,6 +3644,7 @@ export const zhCN = {
   'settings.runtime.opencode': '连接服务主机上的 OpenCode，沿用已有凭据。',
   'settings.runtime.antigravity': '安装后使用 Google 账号登录。',
   'settings.runtime.dsh': '沿用已有的模型配置，或添加 API Key。',
+  'settings.runtime.kimi': '安装或沿用 Kimi Code CLI，并在浏览器中登录。',
   'settings.runtimeModels.noSelection': '当前会话未指定模型。',
   'settings.harnessSettings.currentRuntime': '当前 Runtime',
   'settings.harnessSettings.readyRuntimes': '可直接使用',
@@ -5646,6 +5676,31 @@ export const en = {
     'To sign in, run the command below on the service host, then select Check again.',
   'settings.harnessSettings.traeNoCliAccess':
     'TRAE CLI is signed in, but this account has no CLI models or access. Ask your organization administrator to confirm TRAE CLI access.',
+  'settings.harnessSettings.usesYourConfiguredKimi':
+    'Uses Kimi Code CLI (kimi), sign-in state, and models on the service host.',
+  'settings.harnessSettings.kimiCliMissing':
+    'No usable Kimi Code CLI was found on the service host. Install it here or on the service host, then select Check again.',
+  'settings.harnessSettings.kimiAuthRequired':
+    'Kimi Code CLI requires sign-in or account access. Select Sign in to Kimi or run kimi login, and verify your subscription.',
+  'settings.harnessSettings.kimiSignIn':
+    'Sign in directly through your browser, or run the command below on remote or headless hosts and select Check again.',
+  'settings.harnessSettings.kimiLoginButton': 'Sign in to Kimi',
+  'settings.harnessSettings.kimiReloginButton': 'Sign in again',
+  'settings.harnessSettings.kimiLoginPending': 'Continue sign-in in your browser…',
+  'settings.harnessSettings.kimiLoginFailed':
+    'Could not complete Kimi sign-in. Check browser authorization and account access, or run kimi login in a terminal.',
+  'settings.harnessSettings.kimiRegionLabel': 'Account region',
+  'settings.harnessSettings.kimiRegionCn': 'Mainland China (kimi.com)',
+  'settings.harnessSettings.kimiRegionGlobal': 'Global (kimi.ai)',
+  'settings.harnessSettings.kimiDeviceFallback':
+    'If your browser did not open, open the link below and enter this code:',
+  'settings.harnessSettings.kimiOpenVerificationUrl': 'Open sign-in link ↗',
+  'settings.harnessSettings.kimiDeviceCodeLabel': 'Code',
+  'settings.harnessSettings.kimiCopyCode': 'Copy code',
+  'settings.harnessSettings.kimiCopyCommand': 'Copy command',
+  'settings.harnessSettings.kimiDocsLink': 'View Kimi Code CLI docs ↗',
+  'settings.harnessSettings.kimiModelDiscoveryNote':
+    'Listing models does not confirm prompt access. If the first message fails with an authorization error, check your sign-in state and subscription.',
   'settings.harnessSettings.cliInstalled': '{runtime} CLI is installed.',
   'settings.harnessSettings.antigravitySignIn':
     'Use your existing sign-in or run agy acp --login on the Runtime host, then click Check again.',
@@ -6802,6 +6857,7 @@ export const en = {
   'settings.onboarding.checking': 'Checking',
   'settings.onboarding.unverified': 'Unverified',
   'settings.onboarding.needsConfiguration': 'Needs configuration',
+  'settings.onboarding.needsSignIn': 'Needs sign-in',
   'settings.onboarding.notInstalled': 'Not installed',
   'settings.onboarding.installFirst': 'Please install {name} first',
   'settings.onboarding.disconnected': 'Disconnected',
@@ -7565,6 +7621,8 @@ export const en = {
   'desktop.chat.quota': 'Model quota reached. Select another available model.',
   'desktop.chat.authorization':
     'Model authentication failed. Check the model credentials and access.',
+  'desktop.chat.kimiAuthorization':
+    'Kimi Code CLI authorization failed. Run kimi login on the service host and verify your subscription or account access.',
   'desktop.chat.rateLimit':
     'Model requests are rate-limited. Try again later or choose another model.',
   'desktop.chat.contextLength':
@@ -7754,6 +7812,7 @@ export const en = {
   'desktop.modelPicker.switchRuntime': 'Switch to {name}',
   'desktop.modelPicker.effort.default': 'Default',
   'desktop.modelPicker.effort.off': 'Off',
+  'desktop.modelPicker.effort.on': 'On',
   'desktop.modelPicker.effort.none': 'None',
   'desktop.modelPicker.effort.minimal': 'Minimal',
   'desktop.modelPicker.effort.low': 'Low',
@@ -8018,6 +8077,7 @@ export const en = {
     'Connect to OpenCode on the service host using your saved credentials.',
   'settings.runtime.antigravity': 'Sign in with your Google account after installing.',
   'settings.runtime.dsh': 'Use your model settings or add an API key.',
+  'settings.runtime.kimi': 'Install or reuse Kimi Code CLI, then sign in through your browser.',
   'settings.runtimeModels.noSelection': 'No model specified for the current chat.',
   'settings.harnessSettings.currentRuntime': 'Current runtime',
   'settings.harnessSettings.readyRuntimes': 'Ready to use',

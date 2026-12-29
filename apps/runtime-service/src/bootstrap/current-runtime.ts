@@ -9,6 +9,7 @@ const runtimeLabels: Readonly<Record<string, string>> = {
   dsh: 'DeepSeek Harness',
   trae: 'TRAE CLI',
   workbuddy: 'WorkBuddy',
+  kimi: 'Kimi Code CLI',
 };
 
 /**

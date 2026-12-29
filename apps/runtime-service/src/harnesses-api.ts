@@ -50,6 +50,7 @@ export interface RuntimeProfileConfiguration
     | BuiltDriver<'qwen-code'>
     | BuiltDriver<'trae'>
     | BuiltDriver<'claude-code'>
+    | BuiltDriver<'kimi'>
     | (BuiltDriver<'codex'> & {
         /** Trusted host override for the history reader only. */
         historyHome?: string;

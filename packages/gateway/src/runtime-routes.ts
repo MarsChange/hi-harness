@@ -210,7 +210,7 @@ export async function routeRuntime(
     if (
       parts.length === 4 &&
       request.method === 'GET' &&
-      (supportsGeminiKey || kind === 'workbuddy') &&
+      (supportsGeminiKey || kind === 'workbuddy' || kind === 'kimi') &&
       parts[3] === 'setup' &&
       service.setupStatus
     ) {
@@ -235,7 +235,7 @@ export async function routeRuntime(
         return true;
       }
       if (
-        (kind === 'dsh' || kind === 'workbuddy') &&
+        (kind === 'dsh' || kind === 'workbuddy' || kind === 'kimi') &&
         parts[3] === 'configure' &&
         service.cancelConfigure
       ) {
@@ -250,6 +250,21 @@ export async function routeRuntime(
         service.startConfigure
       ) {
         send(await service.startConfigure(kind));
+        return true;
+      }
+      if (kind === 'kimi' && parts[3] === 'configure' && service.startConfigure) {
+        let region: import('@hi-harness/contracts').KimiLoginRegion | undefined;
+        if (request.headers['content-type']?.startsWith('application/json')) {
+          const value = await input();
+          if (Object.keys(value).some((key) => key !== 'region'))
+            throw new ChannelError('invalid_input');
+          if (value.region !== undefined) {
+            if (value.region !== 'mainland-cn' && value.region !== 'global')
+              throw new ChannelError('invalid_input');
+            region = value.region;
+          }
+        }
+        send(await service.startConfigure(kind, region ? { region } : undefined));
         return true;
       }
       if (supportsGeminiKey && parts[3] === 'configure' && service.configureGemini) {
@@ -553,11 +568,15 @@ export async function routeRuntime(
   if (services.models && parts[0] === 'v1' && parts[1] === 'model-configurations') {
     if (parts.length === 3 && request.method === 'POST') {
       if (parts[2] === 'discover-gpt') {
+        const { includeNames, ...value } = await input();
+        if (includeNames !== undefined && typeof includeNames !== 'boolean')
+          throw new ChannelError('invalid_input');
+        const credential =
+          value as unknown as import('@hi-harness/contracts').ModelCatalogCredential;
         send(
-          await services.models.discoverGptModels(
-            context,
-            (await input()) as unknown as import('@hi-harness/contracts').ModelCatalogCredential,
-          ),
+          includeNames
+            ? await services.models.discoverModelCatalog(context, credential)
+            : await services.models.discoverGptModels(context, credential),
         );
         return true;
       }

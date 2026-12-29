@@ -753,6 +753,8 @@ test('DSH switches model and reasoning effort in-session, discovers paginated hi
   await t.waitFor(
     async () => {
       const snap = await client.get(conversationId);
+      // request_output can deliver the reply before the ACP turn releases the session.
+      assert.equal(snap.status, 'succeeded');
       const reply = snap.messages.filter((m) => m.role === 'assistant').at(-1);
       assert.ok(reply);
       const parsed = JSON.parse(reply.text);
@@ -772,6 +774,7 @@ test('DSH switches model and reasoning effort in-session, discovers paginated hi
   await t.waitFor(
     async () => {
       const snap = await client.get(conversationId);
+      assert.equal(snap.status, 'succeeded');
       const replies = snap.messages.filter((m) => m.role === 'assistant');
       assert.equal(replies.length, 2);
       const parsed = JSON.parse(replies[1].text);

@@ -52,7 +52,7 @@ const missingReader = () =>
   new ApplicationError('harness_cli_missing', 'Reference CLI is unavailable');
 
 async function hasCommand(
-  kind: 'pi' | 'codex' | 'dsh' | 'opencode',
+  kind: 'pi' | 'codex' | 'dsh' | 'opencode' | 'kimi',
   options: { command?: string; env?: NodeJS.ProcessEnv },
   { installations }: ReaderSetup,
 ) {
@@ -165,6 +165,18 @@ const registry: {
         });
       await profile.waitUntilReady?.();
       return createHarness('opencode', options);
+    },
+  },
+  kimi: {
+    label: 'Kimi Code CLI',
+    iconUrl: '/source-kimi.svg',
+    access: 'profile',
+    enabled: (_, nativeHistory) => nativeHistory,
+    available: ({ options }, setup) => hasCommand('kimi', options, setup),
+    useConversationTranscript: () => true,
+    async open({ options }, { entry }) {
+      const { entryIdentity: _identity, ...resolved } = await entry('kimi', options, missingReader);
+      return createHarness('kimi', { ...options, ...resolved });
     },
   },
   dsh: {

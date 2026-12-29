@@ -4,6 +4,7 @@ import {
   verifyDshReferences,
 } from './dsh-reference-acceptance.jsx';
 import { configureAntigravity, verifyAntigravity } from './antigravity-acceptance.js';
+import { configureKimi, isKimiAcceptance, verifyKimi } from './kimi-acceptance.js';
 import { configureOpenCodeChat, verifyOpenCodeModelPicker } from './opencode-model-acceptance.js';
 import { ScheduleRuns } from '../src/renderer/pages/schedules/schedule-runs.js';
 import { useState } from 'react';
@@ -360,8 +361,10 @@ function workBuddyHistory() {
   });
   return chat;
 }
-const referenceChat =
-  mode === 'workbuddy' && screen === 'chat'
+const kimiMode = isKimiAcceptance(screen, mode);
+const referenceChat = kimiMode
+  ? configureKimi(screen, mode)
+  : mode === 'workbuddy' && screen === 'chat'
     ? workBuddyHistory()
     : mode === 'antigravity'
       ? configureAntigravity(screen)
@@ -409,7 +412,7 @@ function App() {
   const [hidden, setHidden] = useState(false);
   const language = useDesktopLanguage();
   const [countSlot, setCountSlot] = useState(null);
-  const [currentProfileId, setCurrentProfileId] = useState('pi');
+  const [currentProfileId, setCurrentProfileId] = useState(mode === 'kimi-only' ? '' : 'pi');
   const [pendingProfile, setPendingProfile] = useState(null);
   return (
     <main data-language={language}>
@@ -928,6 +931,16 @@ async function verifyInstallRetry() {
 }
 
 async function verify() {
+  if (kimiMode) {
+    return verifyKimi(screen, mode, waitFor, changeLanguage, () => {
+      if (!releaseSwitch) return false;
+      const release = releaseSwitch;
+      releaseSwitch = undefined;
+      release();
+      return true;
+    });
+  }
+
   if (screen === 'runs') {
     await waitFor(() => root.querySelector('[data-state="running"]'));
     const first = root.querySelector('details');

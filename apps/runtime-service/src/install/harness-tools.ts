@@ -31,6 +31,7 @@ import {
   isLocalRegularFile,
   isPrivateTempDirectoryError,
   listDirectories,
+  listRegularFiles,
 } from '@hi-harness/fs';
 import { createHarness, selectedHarnesses } from '@hi-harness/harness-adapter';
 import {
@@ -49,6 +50,7 @@ import {
   systemTool,
 } from './codex.js';
 import { antigravityRelease, antigravityCliVersion } from './antigravity.js';
+import { kimiRelease, kimiCliVersion } from './kimi.js';
 import {
   installEnvironment,
   npmMetadataTimeoutMs,
@@ -82,6 +84,32 @@ function qwenConfigFilePaths(
   const dir = resolve(env.QWEN_HOME?.trim() || join(homedir(), '.qwen'));
   return qwenConfigFiles.map((name) => join(dir, name));
 }
+async function kimiConfigFilePaths(
+  env: Readonly<Record<string, string | undefined>> = process.env,
+): Promise<string[]> {
+  const home = (windows ? env.USERPROFILE : env.HOME)?.trim() || homedir();
+  const kimiCodeDir = resolve(env.KIMI_CODE_HOME?.trim() || join(home, '.kimi-code'));
+  const legacyDir = resolve(env.KIMI_SHARE_DIR?.trim() || join(home, '.kimi'));
+  const [currentCreds, legacyCreds] = await Promise.all([
+    listRegularFiles(join(kimiCodeDir, 'credentials')),
+    listRegularFiles(join(legacyDir, 'credentials')),
+  ]);
+  return [
+    join(kimiCodeDir, 'config.toml'),
+    join(kimiCodeDir, 'config.json'),
+    join(kimiCodeDir, 'region'),
+    ...currentCreds
+      .filter((name) => name.endsWith('.json'))
+      .sort()
+      .map((name) => join(kimiCodeDir, 'credentials', name)),
+    join(legacyDir, 'config.toml'),
+    join(legacyDir, 'config.json'),
+    ...legacyCreds
+      .filter((name) => name.endsWith('.json'))
+      .sort()
+      .map((name) => join(legacyDir, 'credentials', name)),
+  ];
+}
 function traeConfigFilePaths(
   env: Readonly<Record<string, string | undefined>> = process.env,
 ): string[] {
@@ -106,6 +134,7 @@ export async function acpEntryIdentity(
   const files = [entry.command, ...entry.args.filter(isAbsolute)];
   if (options.kind === 'qwen-code') files.push(...qwenConfigFilePaths(options.env));
   if (options.kind === 'trae') files.push(...traeConfigFilePaths(options.env));
+  if (options.kind === 'kimi') files.push(...(await kimiConfigFilePaths(options.env)));
   const revisions = await Promise.all(files.map(localFileRevision));
   return JSON.stringify([entry.command, entry.args, entry.version, revisions]);
 }
@@ -120,7 +149,8 @@ export const harnessKinds = installableHarnessKinds.filter(
       kind !== 'gemini' &&
       kind !== 'workbuddy' &&
       kind !== 'qwen-code' &&
-      kind !== 'trae') ||
+      kind !== 'trae' &&
+      kind !== 'kimi') ||
     selectedHarnesses().includes(kind),
 );
 type ManagedInstallKind = Exclude<InstallKind, 'codex'>;
@@ -143,6 +173,11 @@ export function claudeCodeLoginCommand(entry: Entry) {
 export function qwenCodeSignInCommand(entry: Entry) {
   const command = [entry.command, ...entry.args].map(shellArgument).join(' ');
   return (windows ? '& ' : '') + command;
+}
+export function kimiLoginCommand(entry: Entry, region?: 'mainland-cn' | 'global') {
+  const command = [entry.command, ...entry.args].map(shellArgument).join(' ');
+  const suffix = region === 'global' ? ' login --region global' : ' login';
+  return (windows ? '& ' : '') + command + suffix;
 }
 export function traeSignInCommand(entry: Entry) {
   const command = [entry.command, ...entry.args].map(shellArgument).join(' ');
@@ -177,6 +212,7 @@ const versions: Record<ManagedInstallKind, string> = {
   'qwen-code': '0.30.9',
   trae: '0.226.0',
   workbuddy: 'latest',
+  kimi: kimiCliVersion,
 };
 const piHashes: Record<string, string> = {
   'darwin-arm64': '56b5e194d485ced555667b8ba3276157a8272e9ecde9e001e428af80985bdd9b',
@@ -279,6 +315,7 @@ function managedEntry(kind: ManagedInstallKind, root: string): Entry {
   if (kind === 'workbuddy') return workBuddyEntry(join(root, 'node_modules', workBuddyPackage));
   if (kind === 'antigravity') return direct(join(root, windows ? 'agy.exe' : 'antigravity'));
   if (kind === 'trae') return direct(join(root, windows ? 'traex.exe' : 'traex'));
+  if (kind === 'kimi') return direct(join(root, windows ? 'kimi.exe' : 'kimi'));
   if (kind === 'pi') return direct(join(root, 'pi', windows ? 'pi.exe' : 'pi'));
   if (kind === 'opencode') return openCodeEntry(root);
   if (kind === 'claude-code') return claudeCodeEntry(root);
@@ -312,14 +349,7 @@ const curlDownload = [
   '2',
 ];
 
-async function fetchArchive(
-  progress: InstallProgress,
-  url: string,
-  archive: string,
-  hash: string,
-  algorithm: 'sha256' | 'sha512',
-  encoding: 'hex' | 'base64' = algorithm === 'sha256' ? 'hex' : 'base64',
-) {
+async function downloadArchive(progress: InstallProgress, url: string, archive: string) {
   progress.phase('downloading', 'package');
   const child = spawn(
     systemTool('curl'),
@@ -340,6 +370,17 @@ async function fetchArchive(
   } finally {
     await stop();
   }
+}
+
+async function fetchArchive(
+  progress: InstallProgress,
+  url: string,
+  archive: string,
+  hash: string,
+  algorithm: 'sha256' | 'sha512',
+  encoding: 'hex' | 'base64' = algorithm === 'sha256' ? 'hex' : 'base64',
+) {
+  await downloadArchive(progress, url, archive);
   progress.phase('installing', 'verifying');
   if ((await hashLocalFile(archive, algorithm, encoding)) !== hash)
     throw new Error('harness_install_integrity');
@@ -513,6 +554,21 @@ async function installPackage(
   progress: InstallProgress,
   npmCli?: string,
 ) {
+  if (kind === 'kimi') {
+    const release = kimiRelease(platform);
+    const archive = join(scratch, 'kimi-code.tar.gz');
+    await downloadArchive(progress, release.url, archive);
+    progress.phase('installing', 'extracting');
+    await exec(systemTool('tar'), ['-xzf', archive, '-C', stage, release.binary], {
+      env: installEnvironment(scratch),
+      windowsHide: true,
+    });
+    progress.phase('installing', 'verifying');
+    const executable = managedEntry('kimi', stage).command;
+    if ((await hashLocalFile(executable, 'sha256', 'hex')) !== release.sha256)
+      throw new Error('harness_install_integrity');
+    return;
+  }
   if (kind === 'trae') {
     const hash = traeHashes[platform];
     const manifestPlatform = traePlatforms[platform];
@@ -701,27 +757,34 @@ async function inspectHarness(kind: InstallKind, entry: Entry, signal?: AbortSig
       kind === 'antigravity' ||
       kind === 'gemini' ||
       kind === 'qwen-code' ||
-      kind === 'trae'
+      kind === 'trae' ||
+      kind === 'kimi'
     ) {
       return await withPrivateTempDirectory(async (cwd) => {
+        if (signal?.aborted) return;
         const env = installEnvironment(cwd);
         if (kind === 'dsh') {
           env.DSH_HOME = join(cwd, '.dsh');
           env.DSH_TELEMETRY_DISABLED = '1';
         }
         const harness = createHarness(kind, {
-          ...(kind === 'trae' && { probeOnly: true }),
+          ...((kind === 'kimi' || kind === 'trae') && { probeOnly: true }),
           cwd,
           command: entry.command,
           commandArgs: entry.args,
           env,
         });
+        const stop = () => {
+          void harness.dispose().catch(() => {});
+        };
+        signal?.addEventListener('abort', stop, { once: true });
         try {
           const info = await harness.describe();
-          if (info.availability !== 'ready') return;
+          if (signal?.aborted || info.availability !== 'ready') return;
           // The dsh ACP agent reports its plugin version independently of the installed CLI.
           return kind === 'dsh' ? await cliVersion(entry, cwd, env) : info.version;
         } finally {
+          signal?.removeEventListener('abort', stop);
           await harness.dispose();
         }
       });
@@ -990,7 +1053,7 @@ export function createHarnessInstallations(
     ]);
   }
   async function* candidates(kind: InstallKind, signal?: AbortSignal): AsyncGenerator<Entry> {
-    if (kind === 'opencode' || kind === 'claude-code') {
+    if (kind === 'opencode' || kind === 'claude-code' || kind === 'kimi') {
       // Prefer the host's unqualified command, even when an earlier directory has only opencode2.
       const path = (process.env.PATH ?? '').split(delimiter).filter(isAbsolute);
       for (const name of executableNames(kind))
@@ -1039,6 +1102,7 @@ export function createHarnessInstallations(
       ...(windows && kind === 'workbuddy' && process.env.APPDATA
         ? [join(process.env.APPDATA, 'npm')]
         : []),
+      ...(kind === 'kimi' ? [join(home, '.kimi-code/bin')] : []),
       join(home, '.local/bin'),
       join(home, 'Library/pnpm'),
       join(home, '.bun/bin'),
@@ -1074,6 +1138,12 @@ export function createHarnessInstallations(
       }
       if (windows && kind === 'qwen-code') {
         const script = join(dir, 'node_modules/@qwen-code/qwen-code/cli-entry.js');
+        if (await isLocalRegularFile(script))
+          for (const nodeDir of directories)
+            yield { command: join(nodeDir, 'node.exe'), args: [script] };
+      }
+      if (windows && kind === 'kimi') {
+        const script = join(dir, 'node_modules/@moonshot-ai/kimi-code/dist/main.mjs');
         if (await isLocalRegularFile(script))
           for (const nodeDir of directories)
             yield { command: join(nodeDir, 'node.exe'), args: [script] };
@@ -1167,7 +1237,8 @@ export function createHarnessInstallations(
       kind !== 'dsh' &&
       kind !== 'claude-code' &&
       kind !== 'qwen-code' &&
-      kind !== 'trae'
+      kind !== 'trae' &&
+      kind !== 'kimi'
         ? kind === 'codex'
           ? versionForStatus(entry.command)
           : probeHarnessVersion(entry)

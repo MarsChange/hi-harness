@@ -25,7 +25,9 @@
 
 ## 添加自定义模型
 
-使用 Codex 或 Pi 时，打开 **设置 → 模型设置**，在 **自定义模型** 旁点 **管理 → 添加模型**。填写服务的基础 URL、协议和准确的模型标识符，按提供方要求填写凭据，再取一个容易辨认的显示名称。示例的显示名称为 **Release assistant**，模型标识符为 **release-assistant**。图中服务地址仅供示意。
+使用 Codex 或 Pi 时，打开 **设置 → 模型设置**，在 **自定义模型** 旁点 **管理 → 添加模型**。选择供应商并填写 API Key。使用自定义服务时，填写服务地址，按提示选择协议。点 **验证 Key 并获取模型**，选择模型并保存。
+
+模型列表支持 OpenAI 的 `data[].id` 和 Codex 的 `models[].slug`。如果供应商提供了 `display_name`，下拉列表会同时显示名称和标识符。下图的 **Release assistant** 在请求中使用的标识符为 `release-assistant`。图中服务地址仅供示意。
 
 ![自定义模型列表显示 Release assistant、模型标识符、Chat Completions 协议和服务地址。](../../assets/model/example.png)
 
@@ -103,7 +105,7 @@ Codex、Pi 和 OpenCode 2.x 支持在后台生成旁聊标题。默认使用首�
 
 ## 按 Harness 配置
 
-使用 Gemini CLI 时，打开 **设置 → Runtime → Gemini CLI**，沿用 CLI 登录或[配置 Gemini API 密钥](../reference/runtimes.md)。
+使用 Gemini CLI 时，打开 **设置 → Runtime → Gemini CLI**，沿用 CLI 登录或[配置 Gemini API 密钥](../reference/runtimes.md)。从 `main` 构建的开发版还支持 Qwen Code（`qwen`）和 [Kimi Code CLI](../reference/runtimes.md#kimi-code-cli)（`kimi`）。
 
 在 **设置 → Runtime** 的 **已添加** 中打开条目，查看连接状态和配置。需要接入其他 Harness 时，查看 **其他 Runtime**。
 
@@ -158,3 +160,13 @@ Claude Code 会沿用服务主机上的登录状态和设置。如需登录，�
 首次设置时，hi harness 会检测服务主机能否用当前配置启动 TRAE CLI。如果没有可用的 CLI，主机管理员可以在首次设置时或**设置 → Runtime** 中点击**安装**。Runtime 会在自己的目录中安装并检测 TRAE CLI 0.226.0，不修改系统 `PATH`。
 
 TRAE CLI 沿用服务主机上 `~/.trae/traecli.toml` 和 `~/.trae/cli/auth.json` 中的登录与配置。如果尚未登录，请在 Runtime 主机的终端运行 TRAE CLI 详情中显示的命令，再点击**重新检测**。如果账号已登录但没有可用的 CLI 模型，请确认组织或套餐包含 TRAE CLI 访问权限。模型选择器保留 CLI 原生的模型和推理档位。默认使用**请求批准**，**完全访问权限**需再次确认。
+
+### Kimi Code CLI
+
+Kimi Code CLI 通过 `kimi acp` 连接。从 `main` 构建的开发版会优先检测并复用 Runtime 主机 `PATH`（或 `~/.kimi-code/bin`）上已有的 `kimi` 可执行文件，以及为配置显式指定的 `command`。若主机上尚未安装可用的 CLI，主机管理员可在首次引导或**设置 → Runtime** 中点击**安装**，从官方发布源下载经 SHA-256 校验的独立 Kimi Code CLI 二进制文件到 Runtime 托管目录，不修改系统 `PATH`。
+
+在单用户本机 Runtime 上，可在首次引导或**设置 → Runtime → Kimi Code CLI** 中选择账号区域（**中国大陆（`kimi.com`）** 或 **国际站（`kimi.ai`）**），直接点击**登录 Kimi** 启动 `kimi login` 打开浏览器授权；页面会同步显示验证链接与 8 位授权码作为兜底，关闭面板会自动中止未完成的登录进程，授权完成后会自动刷新可用状态与模型列表，无需重启 Runtime。若连接远端或无桌面环境的主机，可复制 `kimi login`（国际站账号带 `--region global`）命令在服务主机终端执行，随后点击**重新检测**。请注意：模型列表能够返回并不代表账号具备推理权限——部分账号可以列出模型，但首次发送消息时仍可能因登录失效、订阅或账号访问受限返回 `AUTH_REQUIRED`（`-32000` / `model_authorization_failed`）。
+
+模型选择器会动态展示 CLI 宣告的模型及其各自的思考强度档位（例如 `low`/`high`/`max` 或 `on`/`off`）；切换模型时不会把上一个模型不支持的档位带入新选择。会话默认使用 **请求批准**（`ask`）并按单次决定审批，hi harness 不会默认将 Kimi 切换到 `yolo` 模式。图片与文本附件会按 CLI 宣告的能力进行转发。
+
+Runtime 重启后，主聊和 Goal 对话会在下一轮开启新的 Kimi 会话，hi harness 会从已保存的历史记录重建上下文。旁聊可以恢复原来的原生会话。详见 [Kimi Code CLI 参考](../reference/runtimes.md#kimi-code-cli)。

@@ -8,6 +8,7 @@ import antigravity from '../../assets/runtime/antigravity.png';
 import claude from '../../assets/runtime/claude.png';
 import deepseek from '../../assets/runtime/deepseek.png';
 import gemini from '../../assets/runtime/gemini.png';
+import kimi from '../../assets/runtime/kimi.png';
 import openclaw from '../../assets/runtime/openclaw.png';
 import pi from '../../assets/runtime/pi.png';
 import workbuddy from '../../assets/runtime/workbuddy.png';
@@ -20,6 +21,7 @@ const icons: Record<string, ImageSourcePropType> = {
   'claude-code': claude,
   dsh: deepseek,
   gemini,
+  kimi,
   openclaw,
   pi,
   workbuddy,
