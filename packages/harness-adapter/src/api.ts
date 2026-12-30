@@ -39,6 +39,8 @@ export interface Tool {
   execute(input: Json, context: ToolContext): Promise<Json>;
 }
 export interface ToolContext {
+  /** Optional transient tool media sink, excluded from JSON output and activity records. */
+  attachImage?: (dataUrl: string) => void;
   sessionId: string;
   callId: string;
 }
@@ -453,6 +455,7 @@ export interface DriverPort {
       callId: string,
       /** Optional driver check, synchronous after Policy/hooks and immediately before execute. */
       beforeExecute?: () => void,
+      attachImage?: ToolContext['attachImage'],
     ) => Promise<Json>,
     signal?: AbortSignal,
     execution?: DriverExecution,

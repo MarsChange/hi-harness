@@ -793,6 +793,11 @@ async function startWithProvider(
     dependencies.latestPluginVersion ??
     (dependencies.installPluginPackage ? undefined : latestPluginRelease);
   const plugins = createPluginHost({
+    visualInference(id, context, call) {
+      if (id === 'hi-skydive' && call.name === 'skydive_computer')
+        return nativeRuntime?.runtimes.visualInference(context, call);
+      return undefined;
+    },
     validateActivation({ id }) {
       if (id === 'hub-connector' || id === 'direct-lan-connector')
         throw new ApplicationError(
@@ -849,6 +854,24 @@ async function startWithProvider(
     requestChannel: (context, connectionId, method, path, input) => {
       if (!ingestion) throw new ApplicationError('unavailable', 'Channels are not available');
       return ingestion.channels.request(context, connectionId, method, path, input);
+    },
+    async notify(context, input) {
+      if (!nativeRuntime || !conversations)
+        throw new ApplicationError('unavailable', 'Output is not configured');
+      const main = await conversations.main(context);
+      const result = await nativeRuntime.outputs.request(
+        context,
+        { reason: 'update', content: { type: 'text', text: input.text } },
+        {
+          origin: {
+            conversationId: main.conversationId,
+            runId: input.messageKey,
+            trigger: { kind: 'platform', sourceId: input.sourceRef, summary: 'Plugin update' },
+          },
+          callId: input.messageKey,
+        },
+      );
+      return { status: result.status, requestId: result.requestId };
     },
     pushMessage: (context, input) => {
       if (!conversations)

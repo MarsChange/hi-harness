@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import path from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
+import { createToolExtension } from '../../packages/runtime/dist/index.js';
 import { createPluginHost } from '../../packages/plugin-sdk/dist/index.js';
 import { openSqliteStorage } from '../../plugins/storage/sqlite/dist/index.js';
 
@@ -25,10 +26,11 @@ async function directory(t) {
 
   return path.join(directory, 'state.sqlite');
 }
-async function fixture(t, registrations) {
+async function fixture(t, registrations, notify) {
   const storage = await openSqliteStorage(await directory(t));
   const host = createPluginHost({
     storage,
+    notify,
     pushMessage: async () => {
       throw new Error('Not configured');
     },
@@ -114,4 +116,97 @@ test('disabling drains existing callbacks, aborts the activation and revokes old
     (await api.storage.put({ id: 'ok', expectedRevision: null, value: 'ok' })).revision,
     1,
   );
+});
+
+test('reviewed plugin updates require the grant and bind source and idempotency to the plugin', async (t) => {
+  const calls = [],
+    contexts = {};
+  const create = (id) => async (ctx) => {
+    contexts[id] = ctx;
+    return { async stop() {} };
+  };
+  const { host } = await fixture(
+    t,
+    ['one', 'two', 'none'].map((id) =>
+      registration(id, id === 'none' ? [] : ['conversation:push'], create(id)),
+    ),
+    async (context, input) => {
+      calls.push({ context, input });
+      return { status: 'reviewing', requestId: 'output' };
+    },
+  );
+  for (const id of ['one', 'two', 'none']) await host.enable(alice, id);
+  const message = {
+    messageKey: 'match',
+    text: 'Update',
+    conversationId: 'ignored',
+    sourceRef: 'spoof',
+  };
+  assert.throws(() => contexts.none.conversations.notify(message));
+  assert.throws(() => contexts.one.conversations.notify({ ...message, text: ' '.repeat(2) }));
+  assert.throws(() => contexts.one.conversations.notify({ ...message, text: 'x'.repeat(2001) }));
+  for (const id of ['one', 'one', 'two'])
+    assert.equal((await contexts[id].conversations.notify(message)).status, 'reviewing');
+  const [first, retry, other] = calls;
+  assert.equal(first.context.principalId, alice.principalId);
+  assert.deepEqual(first.input, {
+    messageKey: retry.input.messageKey,
+    text: 'Update',
+    sourceRef: 'plugin:one',
+  });
+  assert.notEqual(first.input.messageKey, other.input.messageKey);
+});
+
+test('tool images reach only an opted-in managed driver and never enter the JSON result', async (t) => {
+  const image =
+    'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZkAAAAASUVORK5CYII=';
+  const definition = {
+    name: 'visual_probe',
+    description: 'Returns a test frame',
+    inputSchema: { type: 'object' },
+  };
+  const { host } = await fixture(t, [
+    registration('media', ['tools:register'], async (ctx) => {
+      ctx.tools.register(definition, async (call, attach) => {
+        attach?.(call.input.url ?? image);
+        if (call.input.twice) attach?.(image);
+        return { attached: !!attach };
+      });
+      return { stop() {} };
+    }),
+  ]);
+  await host.enable(alice, 'media');
+  const origin = { runId: 'one', conversationId: 'main', trigger: { kind: 'human' } };
+  const extension = createToolExtension(
+    { version: '1', systemPrompt: '', tools: [definition] },
+    (call) => host.tools.invoke(alice, { ...call, origin }),
+  );
+  const context = { sessionId: 'one', callId: 'test' };
+  const execute = extension.tools[0].execute;
+  assert.deepEqual(await execute({}, context), { attached: false });
+  const received = [];
+  const capable = { ...context, attachImage: (url) => received.push(url) };
+  assert.deepEqual(await execute({}, capable), { attached: true });
+  for (const input of [
+    { url: 'https://example.com/screen.png' },
+    { twice: true },
+    { url: image + '+'.repeat(4194304) },
+  ]) {
+    await assert.rejects(execute(input, capable), /invalid_request/);
+  }
+  assert.deepEqual(received, [image]);
+  const bare = {
+    name: definition.name,
+    callId: 'test',
+    runId: 'one',
+    input: {},
+    acceptsToolImage: true,
+  };
+  assert.deepEqual((await host.tools.invoke(alice, bare)).output, { attached: false });
+  const delegated = await host.tools.invoke(
+    { ...alice, delegationRef: 'test' },
+    { ...bare, origin },
+  );
+  assert.deepEqual(delegated.output, { attached: false });
+  assert.equal(delegated.image, undefined);
 });

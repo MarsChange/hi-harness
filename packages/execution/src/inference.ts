@@ -14,9 +14,18 @@ export async function runHarnessInference(
     model?: string;
     provider?: string;
     reasoningEffort?: string;
+    image?: string;
+    onDelta?(text: string): void;
   },
   onUsage: (usage: TokenUsage) => void,
 ): Promise<RunResult> {
+  input.signal.throwIfAborted();
+  const image = input.image?.match(/^data:(image\/(?:png|jpeg));base64,([a-zA-Z0-9+/]+={0,2})$/);
+  if (
+    input.image !== undefined &&
+    (!image || input.image.length > 4194304 || (await sdk.describe()).name !== 'codex')
+  )
+    throw Error('image_input_unsupported');
   const session = await sdk.createConversation({
     ...(input.model
       ? {
@@ -31,12 +40,20 @@ export async function runHarnessInference(
   });
   const run = await sdk.startRun(session.id, input.prompt, {
     signal: input.signal,
+    ...(image && {
+      inputBlocks: [
+        { type: 'text' as const, text: input.prompt },
+        { type: 'image' as const, mimeType: image[1]!, data: image[2]! },
+      ],
+    }),
     authorizeTool: async () => 'deny',
     userInputDeniedReason: 'Independent inference does not accept user input',
   });
   try {
-    for await (const event of run.events())
+    for await (const event of run.events()) {
       if (event.type === 'usage.updated') onUsage(event.usage);
+      if (event.type === 'text.delta' && !input.signal.aborted) input.onDelta?.(event.text);
+    }
   } catch (error) {
     if (!(error instanceof ExecutionEventGapError)) throw error;
     console.warn('Inference usage observation incomplete: execution event gap');

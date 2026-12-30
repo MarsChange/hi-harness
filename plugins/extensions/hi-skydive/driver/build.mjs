@@ -120,8 +120,8 @@ async function sameDriver(installed, built) {
 async function build(output, universal) {
   if (process.platform !== 'darwin') throw Error('Hi-Skydive requires macOS');
   const architectures = universal ? ['arm64', 'x64'] : [process.arch];
-  const device = ['main', 'Device', 'AgentCursor'].map((name) =>
-    resolve(here, '../native/' + name + '.swift'),
+  const device = ['main', 'Device', 'AgentCursor', 'Vision', 'WindowSelection', 'Protected'].map(
+    (name) => resolve(here, '../native/' + name + '.swift'),
   );
   const inputs = [
     'build.mjs',
@@ -129,6 +129,7 @@ async function build(output, universal) {
     'entry.patch',
     'hi_skydive.rs',
     'macos/swift',
+    'macos/Surface.swift',
     'macos/Info.plist',
   ].map((p) => join(here, p));
   const hash = createHash('sha256').update(architectures.join(','));
@@ -161,11 +162,30 @@ async function build(output, universal) {
   const stage = await mkdtemp(join(output, '.build-'));
   try {
     const slices = [[], []];
+    const surfaceSources = [
+      join(here, 'macos/Surface.swift'),
+      resolve(here, '../native/Protected.swift'),
+    ];
+    const surfaceHash = createHash('sha256');
+    for (const file of surfaceSources) surfaceHash.update(await readFile(file));
+    const surfaceVersion = surfaceHash.digest('hex');
     for (const arch of architectures) {
       const target = triple(arch);
       const cross = arch !== process.arch;
+      const surface = join(cache, 'surface-' + arch + '-' + surfaceVersion + '.o');
+      run('/usr/bin/swiftc', [
+        '-O',
+        '-target',
+        target.replace('-darwin', '-macos14.0').replace('aarch64', 'arm64'),
+        '-parse-as-library',
+        '-whole-module-optimization',
+        '-emit-object',
+        ...surfaceSources,
+        '-o',
+        surface,
+      ]);
       run(join(bin, 'cargo'), [
-        'build',
+        'rustc',
         '--locked',
         '--release',
         '-j',
@@ -175,6 +195,11 @@ async function build(output, universal) {
         '--bin',
         'cua-driver',
         ...(cross ? ['--target', target] : []),
+        '--',
+        '-C',
+        'link-arg=' + surface,
+        '-C',
+        'link-arg=-L/usr/lib/swift',
       ]);
       slices[0].push(join(env.CARGO_TARGET_DIR, cross ? target : '', 'release', 'cua-driver'));
       const helper = join(stage, 'device-' + arch);

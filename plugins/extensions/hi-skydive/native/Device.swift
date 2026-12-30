@@ -11,11 +11,6 @@ func send(_ id: Int, _ result: [String: Any]) {
 }
 func stop() -> Never { exit(0) }
 
-func matches(_ running: NSRunningApplication, _ name: String) -> Bool {
-  [running.localizedName, running.bundleURL?.deletingPathExtension().lastPathComponent,
-    running.bundleIdentifier].contains { $0?.caseInsensitiveCompare(name) == .orderedSame }
-}
-
 // No window title or screenshot from the rest of the desktop leaves this
 // process. A desktop gesture authorizes only the endpoints reviewed locally.
 struct DesktopPoint: Equatable {
@@ -41,7 +36,8 @@ struct DesktopPoint: Equatable {
         let bounds = CGRect(dictionaryRepresentation: raw),
         bounds.contains(point), (row[kCGWindowAlpha as String] as? Double ?? 1) > 0
       else { continue }
-      guard owner != getpid() else { return nil }
+      guard owner != getpid(), !protected(NSRunningApplication(processIdentifier:owner)?.bundleIdentifier)
+      else { return nil }
       return DesktopPoint(display: display, position: point, pid: owner, window: number, bounds: bounds)
     }
     return nil
@@ -53,8 +49,22 @@ final class LocalDevice: NSObject, NSWindowDelegate {
   var window = 0
   var zh = false
   var agent = false
+  private var observing = false
+  private var desktopOnly = false
+  private var sharesImage = false
+  private var processing = false
+  private var readDeadline = 0.0
+  private var process: NSRunningApplication?
+  private var readableByAgent: Bool {
+    agent && !observing && process?.isTerminated == false && lock == -1 && alive()
+  }
+  private var readable: Bool {
+    observing && !agent && process?.isTerminated == false && alive()
+      && ProcessInfo.processInfo.systemUptime < readDeadline
+  }
   private let cursor = AgentCursor()
   private var allowRun = false
+  private var automaticWindow = false
   private var clipboardVersion: Int?
   private var endpoints = [DesktopPoint]()
   private var targetsUnchanged: Bool {
@@ -84,6 +94,11 @@ final class LocalDevice: NSObject, NSWindowDelegate {
   let manual = NSButton()
   func text(_ en: String, _ cn: String) -> String { zh ? cn : en }
   func windowWillClose(_ notification: Notification) { takeover() }
+  @objc func pauseWatch() {
+    guard observing else { return }
+    FileHandle.standardOutput.write(Data("{\"method\":\"pauseWatch\"}\n".utf8))
+    stop()
+  }
   @objc func takeover() {
     release()
     FileHandle.standardOutput.write(Data("{\"method\":\"takeover\"}\n".utf8))
@@ -104,6 +119,14 @@ final class LocalDevice: NSObject, NSWindowDelegate {
 
   func alive() -> Bool {
     guard !IsSecureEventInputEnabled() else { return false }
+    if desktopOnly {
+      return CGDisplayIsAsleep(CGMainDisplayID()) == 0
+        && !protected(NSWorkspace.shared.frontmostApplication?.bundleIdentifier)
+    }
+    if sharesImage {
+      guard let owner = NSRunningApplication(processIdentifier: pid), !owner.isTerminated,
+        !protected(owner.bundleIdentifier) else { return false }
+    }
     guard
       let rows = CGWindowListCopyWindowInfo(.optionIncludingWindow, CGWindowID(window))
         as? [[String: Any]]
@@ -120,8 +143,12 @@ final class LocalDevice: NSObject, NSWindowDelegate {
     alert.icon = NSImage(systemSymbolName: "macwindow", accessibilityDescription: nil)
     alert.messageText = title
     alert.informativeText = text(
-      "Allow reading, clicking, dragging, scrolling, editing and keyboard actions in this window, including batches? Its name and controls go to the model. Clipboard, custom keys, menu commands, modified gestures, foreground and desktop actions require separate approval.",
-      "允许助手读取所选窗口、点击、拖动、滚动、编辑和按键，包括批量操作吗？窗口名称和控件文本会发送给模型。剪贴板、自定义按键、菜单、带修饰键的手势、前台和桌面操作仍需单独确认。")
+      "Allow reading, clicking, dragging, scrolling, editing and keyboard actions in this window, including batches? Its name, controls and requested OCR text go to the model. Clipboard, custom keys, menu commands, modified gestures, foreground and desktop actions require separate approval.",
+      "允许助手读取所选窗口、点击、拖动、滚动、编辑和按键，包括批量操作吗？窗口名称、控件和按需识别的文字会发送给模型。剪贴板、自定义按键、菜单、带修饰键的手势、前台和桌面操作仍需单独确认。")
+    if sharesImage {
+      alert.informativeText += text(
+        " Requested window images also go to the model.", " 请求的窗口截图也会发给模型。")
+    }
     alert.accessoryView = chooser
     alert.addButton(withTitle: text("Cancel", "取消"))
     alert.addButton(withTitle: text("Allow for this task", "允许本次任务操作"))
@@ -137,10 +164,17 @@ final class LocalDevice: NSObject, NSWindowDelegate {
   }
 
   func start(_ params: [String: Any]) -> Bool {
+    guard window == 0, !desktopOnly else { return false }
+    sharesImage = params["shareImage"] as? Bool == true
     zh = params["zh"] as? Bool == true
     agent = params["agent"] as? Bool == true
     let code = params["code"] as? String ?? ""
-    guard window == 0, agent || !code.isEmpty else { return false }
+    let mode = params["readOnly"] as? String
+    observing = mode == "watch" || mode == "inspect"
+    let seconds = params["durationSeconds"] as? Int ?? 0
+    guard agent || !code.isEmpty || observing,
+      !observing || (!agent && params["test"] == nil && (1...28800).contains(seconds))
+    else { return false }
     let origin = params["goal"] as? Bool == true ? "Goal" : text("Chat", "对话")
     let notice = text(
       "Only continue if \(code) matches the Hi-Skydive page. Share this window with that Runtime client.",
@@ -184,17 +218,45 @@ final class LocalDevice: NSObject, NSWindowDelegate {
         chooser.addItem(withTitle: "\(title)  (#\(id))")
       }
       let title = "Hi-Skydive · " + (agent ? origin : code)
-      if agent {
+      let automatic = params["automatic"] as? Bool == true
+      if automatic {
+        guard (agent || mode == "inspect"),rows.count==1,
+          params["app"] != nil || params["title"] != nil else {return false}
+      }
+      if agent || (automatic && mode == "inspect") {
         if let name = params["app"] as? String {
           for row in rows {
             guard let owner = row["pid"] as? Int32, let running = NSRunningApplication(processIdentifier: owner),
               matches(running, name) else { return false }
           }
         }
-        if params["automatic"] as? Bool == true {
-          guard rows.count == 1, params["app"] != nil || params["title"] != nil else { return false }
-          allowRun = true
+        if automatic {
+          allowRun = agent
+          automaticWindow = agent && params["app"] != nil
         } else if !chooseAccess(title, chooser) { return false }
+      } else if observing {
+        let watch = mode == "watch"
+        let condition = params["text"] as? String
+        let task = condition.map { text("Text “\($0)”", "文字“\($0)”") }
+          ?? text("Visual change", "画面变化")
+        let scope = params["region"] == nil ? text("Full window", "整个窗口")
+          : text("Region of the window", "窗口内的指定区域")
+        let includeCurrent = params["includeCurrent"] as? Bool == true
+        let initial = condition == nil ? "" : includeCurrent
+          ? text(" Include current text.", " 包含当前文字。")
+          : text(" Only new appearances.", " 仅新出现时提醒。")
+        let question = params["question"] as? String ?? ""
+        let kind = params["includeControls"] as? Bool == true
+          ? text("Recognized text and controls go to the agent.", "识别到的文字和控件将发送给助手。")
+          : text("Recognized text goes to the agent.", "识别到的文字将发送给助手。")
+        let details = watch
+          ? text("Watch for up to \(seconds) seconds. \(task).\(initial) The condition and result may appear in Chat and notifications.",
+                 "最多观察 \(seconds) 秒。条件为\(task)。\(initial)观察条件和结果可能显示在会话和通知中。")
+          : text("Read once. \(kind) \(question)", "单次识别。\(kind) \(question)")
+        let privacy = sharesImage && !watch ? text("The requested image or crop goes to the model. No keyboard or mouse input.","请求的截图或裁剪区域会发送给模型，不允许键鼠操作。") : text("The whole window is captured locally. Images stay on this Mac. No mouse or keyboard input.",
+                           "本机采集整个窗口，截图不会外发，不允许键鼠操作。")
+        guard present("Hi-Skydive · " + origin, [details, scope, privacy].joined(separator: "\n"),
+                      text("Allow read-only", "允许只读"), chooser) else { return false }
       } else if !present(title, notice, text("Share read-only", "只读共享"), chooser) {
         return false
       }
@@ -205,15 +267,31 @@ final class LocalDevice: NSObject, NSWindowDelegate {
       window = id
       selectedName = row["name"] as? String ?? ""
       if agent {
+        process = NSRunningApplication(processIdentifier: pid)
         guard alive() else { stop() }
         return true
       }
+      if observing {
+        process = NSRunningApplication(processIdentifier: pid)
+        readDeadline = ProcessInfo.processInfo.systemUptime + Double(seconds)
+        guard readable else { return false }
+        if mode == "inspect" { return true }
+      }
       label.stringValue = text("Sharing window", "正在共享窗口") + " #\(window)"
+      if observing {
+        label.stringValue = text("Watching ", "正在观察 ") + selectedName
+        + " · " + ((params["text"] as? String) ?? text("Visual change", "画面变化"))
+      }
       label.lineBreakMode = .byTruncatingMiddle
       label.toolTip = label.stringValue
     }
     label.frame = NSRect(x: 16, y: 48, width: 430, height: 22)
     shareWindow.contentView?.addSubview(label)
+    if observing {
+      let pause = NSButton(title: text("Pause", "暂停"), target: self, action: #selector(pauseWatch))
+      pause.frame = NSRect(x: 194, y: 10, width: 100, height: 34)
+      shareWindow.contentView?.addSubview(pause)
+    }
     let button = NSButton(
       title: text("Stop sharing", "停止共享"), target: self, action: #selector(takeover))
     button.frame = NSRect(x: 300, y: 10, width: 150, height: 34)
@@ -223,9 +301,11 @@ final class LocalDevice: NSObject, NSWindowDelegate {
     shareWindow.makeKeyAndOrderFront(nil)
     if player != nil { window = shareWindow.windowNumber }
     guard alive() else { stop() }
-    DispatchQueue.main.asyncAfter(deadline: .now() + 35 * 60) { stop() }
+    DispatchQueue.main.asyncAfter(deadline: .now() + (observing ? Double(seconds) : 35 * 60)) {
+      stop()
+    }
     Timer.scheduledTimer(withTimeInterval: 0.25, repeats: true) { _ in
-      if !self.alive() { stop() }
+      if !(self.observing ? self.readable : self.alive()) { stop() }
       if self.approved > 0 && !self.valid() { self.release() }
       if let player = self.player {
         self.label.stringValue =
@@ -420,6 +500,7 @@ final class LocalDevice: NSObject, NSWindowDelegate {
       $0["action"] as? String == "hover" || $0["delivery"] != nil
     }
     let modified = steps.contains { ($0["modifiers"] as? [String])?.isEmpty == false }
+    guard !desktopOnly || desktop else { return false }
     guard !allowRun || special || desktop || front || modified,
       !(special || desktop) || steps.count == 1 else { return false }
     var points = [DesktopPoint]()
@@ -501,31 +582,74 @@ final class LocalDevice: NSObject, NSWindowDelegate {
       let args = message["params"] as? [String: Any]
     else { stop() }
     switch method {
+    case "startDesktop":
+      guard window == 0, !agent, !observing, !IsSecureEventInputEnabled() else { stop() }
+      desktopOnly = true
+      agent = true
+      zh = args["zh"] as? Bool == true
+      selectedName = text("Desktop", "桌面")
+      send(id, ["ready": true])
     case "resolveApp":
-      guard let name = args["app"] as? String, !name.isEmpty else { stop() }
-      let running = NSWorkspace.shared.runningApplications.filter {
-        !$0.isTerminated && $0.activationPolicy == .regular && matches($0, name)
+      resolveApp(id,args)
+    case "boundApp":
+      // Discovery is closed after start. Only the original process may be
+      // queried or reactivated, before taking the writer lock. Never launch.
+      guard automaticWindow, allowRun, lock == -1, window > 0,
+        args["window"] as? Int == window, args["pid"] as? Int32 == pid,
+        args["open"] == nil, let owner = process, !owner.isTerminated,
+        let bundle = owner.bundleIdentifier, args["bundle"] as? String == bundle
+      else {
+        send(id, ["error": "target_lost"])
+        return
       }
-      if running.count == 1 && args["activate"] as? Bool == true {
-        let target = running[0]
-        if target.isHidden { target.unhide() }
-        app.activate(ignoringOtherApps: true)
-        target.activate(options: [.activateAllWindows])
+      guard !IsSecureEventInputEnabled(), !protected(bundle) else {
+        send(id, ["error": "denied"])
+        return
       }
-      send(id, ["pids": running.map(\.processIdentifier)])
+      if args["activate"] as? Bool == true {
+        if owner.isHidden { owner.unhide() }
+        owner.activate(options: [])
+      }
+      send(id, ["pids": [pid], "bundle": bundle, "active": owner.isActive, "hidden": owner.isHidden])
     case "start":
       guard start(args) else {
         send(id, ["cancelled": true])
         return
       }
       send(id, ["pid": pid, "window": window, "allowRun": allowRun, "cursor": agent])
-    case "beginAction": send(id, ["approved": allowRun && reserveAction()])
+    case "readTarget":
+      guard readable else { stop() }
+      send(id, ["pid": pid, "window": window])
+    case "sameRegion":
+      guard readableByAgent, !processing else { stop() }
+      send(id, ["same": WindowVision.sameRegion(args)])
+    case "grid", "ocr":
+      guard (readable || (method == "ocr" && (readableByAgent || (desktopOnly && alive())))), !processing else { stop() }
+      processing = true
+      DispatchQueue.global(qos: .utility).async {
+        let result = WindowVision.analyze(args, grid: method == "grid")
+        DispatchQueue.main.async {
+          guard self.readable || (method == "ocr" && (self.readableByAgent || (self.desktopOnly && self.alive()))) else { stop() }
+          self.processing = false
+          send(id, result)
+        }
+      }
+    case "beginAction": send(id, ["approved": !desktopOnly && allowRun && reserveAction()])
     case "confirmAction": send(id, ["approved": confirmAction(args)])
     case "validate":
-      guard agent, alive() else { stop() }
+      guard agent else { stop() }
+      if !alive() {
+        // A minimized window may temporarily disappear from the on-screen
+        // inventory. This response never grants read or write access.
+        guard automaticWindow, lock == -1, process?.isTerminated == false,
+          !IsSecureEventInputEnabled(), !protected(process?.bundleIdentifier)
+        else { stop() }
+        send(id, ["error": "window_not_ready"])
+        return
+      }
       let current = clipboardVersion == nil || clipboardVersion == NSPasteboard.general.changeCount
       let display = CGDisplayBounds(CGMainDisplayID())
-      send(id, ["pid": pid, "window": window, "width": Int(display.width), "height": Int(display.height),
+      send(id, ["pid": pid, "window": window, "primary": CGMainDisplayID(), "width": Int(display.width), "height": Int(display.height),
                 "writable": current && lock != -1 && targetsUnchanged && ProcessInfo.processInfo.systemUptime < deadline])
     case "confirm": send(id, ["approved": confirm(args["turn"] as? Int ?? -1)])
     case "release":

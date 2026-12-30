@@ -502,12 +502,33 @@ export class CodexDriver implements DriverPort {
         if (!invoke) throw new Error('Unbound tool request');
         try {
           const args = typeof p.arguments === 'string' ? JSON.parse(p.arguments) : p.arguments;
-          const result = await invoke(String(p.tool), args as Json, String(p.callId), () => {
-            if (rpc.closed) throw new Error('Native RPC disconnected');
-          });
+          let imageUrl: string | undefined;
+          const result = await invoke(
+            String(p.tool),
+            args as Json,
+            String(p.callId),
+            () => {
+              if (rpc.closed) throw new Error('Native RPC disconnected');
+            },
+            (url) => {
+              if (
+                imageUrl ||
+                typeof url !== 'string' ||
+                url.length > 4_194_304 ||
+                !/^data:image\/(?:png|jpeg);base64,[A-Za-z0-9+/]+={0,2}$/.test(url)
+              )
+                throw Error('Invalid tool image');
+              imageUrl = url;
+            },
+          );
+          if (rpc.closed || this.activeRuns.get(String(p.threadId)) !== run)
+            throw Error('Native turn ended');
           return {
             success: true,
-            contentItems: [{ type: 'inputText', text: JSON.stringify(result) }],
+            contentItems: [
+              { type: 'inputText', text: JSON.stringify(result) },
+              ...(imageUrl ? [{ type: 'inputImage', imageUrl }] : []),
+            ],
           };
         } catch (error) {
           return {
@@ -1605,6 +1626,7 @@ export class CodexDriver implements DriverPort {
     callTool: Parameters<DriverPort['run']>[2],
     signal?: AbortSignal,
     execution?: DriverExecution,
+    inputBlocks?: Parameters<DriverPort['run']>[5],
   ): Promise<RunResult> {
     const { rpc, ready } = this.transport;
     await ready;
@@ -1882,7 +1904,14 @@ export class CodexDriver implements DriverPort {
       const dispatch = rpc
         .request<{ turn: { id: string } }>('turn/start', {
           threadId: nativeId,
-          input: [{ type: 'text', text: input }],
+          input: [
+            { type: 'text', text: input },
+            ...(inputBlocks ?? []).flatMap((block) =>
+              block.type === 'image'
+                ? [{ type: 'image', url: 'data:' + block.mimeType + ';base64,' + block.data }]
+                : [],
+            ),
+          ],
           ...(settings?.model ? { model: settings.model } : {}),
           ...(settings?.effort ? { effort: settings.effort } : {}),
           ...settings?.turnPermissions,

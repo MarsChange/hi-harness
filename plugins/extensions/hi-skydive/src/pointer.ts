@@ -1,3 +1,4 @@
+import { compactRow, listItems, windowTree } from './ax.js';
 import { controlRows, isDesktop, type Dimensions, type PointerAction } from './actions.js';
 import type { ControlView, Target } from './driver.js';
 import { extendedReceipt, type Outcome } from './receipts.js';
@@ -8,7 +9,12 @@ const stale: Outcome = { status: 'stale_view' };
 
 // A Live row number isn't an element token. Resolve it in a new, private
 // snapshot and compare the displayed row before using that snapshot's token.
-export async function windowElements(call: Call, target: Target, view: ControlView) {
+export async function windowElements(
+  call: Call,
+  target: Target,
+  view: Pick<ControlView, 'controls'>,
+  expectedListItem?: { row: number; label: string },
+) {
   const reply = await call('get_window_state', {
     pid: target.pid,
     window_id: target.window,
@@ -28,7 +34,13 @@ export async function windowElements(call: Call, target: Target, view: ControlVi
   )
     return;
   const elements = data.elements.map(object);
-  const tree = data.tree_markdown.split(/^- \[\d+\] AXMenuBar\b/m, 1)[0]!;
+  const tree = windowTree(data.tree_markdown);
+  if (
+    expectedListItem &&
+    listItems(tree).find((item) => item.row === expectedListItem.row)?.label !==
+      expectedListItem.label
+  )
+    return;
   const visible = controlRows(view.controls);
   const refreshed = controlRows(tree);
   const snapshot = data.snapshot_id;
@@ -47,7 +59,7 @@ export async function windowElements(call: Call, target: Target, view: ControlVi
     const fresh = refreshed.filter((l) => l.startsWith(prefix));
     if (observed.length !== 1 || fresh.length !== 1 || !observed[0]?.startsWith(prefix + el.role))
       return;
-    const compact = fresh[0]!.replace(/ \[actions=\[[^\[\]"]*\]\](?= @\(|$)/, '');
+    const compact = compactRow(fresh[0]!);
     if (observed[0] !== compact) return;
     return el;
   };
@@ -81,17 +93,18 @@ async function desktop(call: Call, dimensions: Dimensions) {
 
 export async function sendPointer(
   call: Call,
-  target: Target,
-  view: ControlView,
+  target: Target | undefined,
+  view: Omit<ControlView, 'view'>,
   step: PointerAction,
   windowCapture: () => Promise<string | undefined>,
   validate: () => Promise<void>,
   display?: (element?: Fields) => void,
 ): Promise<Outcome> {
   const global = isDesktop(step);
+  if (!global && !target) return stale;
   const address = global
     ? { kind: 'desktop', display_id: 'primary' }
-    : { kind: 'window', pid: target.pid, window_id: target.window };
+    : { kind: 'window', pid: target!.pid, window_id: target!.window };
   const foreground = global || step.delivery === 'foreground';
   const tool = step.action === 'scroll' || step.action === 'drag' ? step.action : 'click';
   let element: Fields | undefined;
@@ -99,6 +112,7 @@ export async function sendPointer(
     const args: Fields = { target: address, delivery_mode: front ? 'foreground' : 'background' };
     if ('modifiers' in step) args.modifier = step.modifiers;
     if ('row' in step) {
+      if (!target) return;
       element = (await windowElements(call, target, view))?.(step.row);
       if (!element) return;
       args.element_token = element.element_token;

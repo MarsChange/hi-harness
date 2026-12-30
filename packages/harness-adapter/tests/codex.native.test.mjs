@@ -19,6 +19,8 @@ test(
   { skip: process.env.HH_NATIVE_CODEX !== '1', timeout: 60000 },
   async () => {
     const nonce = randomUUID();
+    const image =
+      'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAEAAAABACAIAAAAlC+aJAAAAeklEQVR4nO3PUQkAIBTAwNfJTnayrSH8OITBAtxm7fN1wwUNaEEDWtCAFjSgBQ1oQQNa0IAWNKAFDWhBA1rQgBY0oAUNaEEDWtCAFjSgBQ1oQQNa0IAWNKAFDWhBA1rQgBY0oAUNaEEDWtCAFjSgBQ1oQQNa0IAWPHYB2kghHmimakAAAAAASUVORK5CYII=';
     const requests = [];
     let count = 0;
     let delay = 0;
@@ -102,7 +104,8 @@ test(
             required: ['value'],
             additionalProperties: false,
           },
-          execute: async () => {
+          execute: async (_, context) => {
+            context.attachImage(image);
             executed++;
             return { nonce };
           },
@@ -147,6 +150,13 @@ test(
       assert.equal(first.status, 'completed');
       assert.equal(first.text, nonce);
       assert.equal(executed, 1);
+      const output = requests
+        .flatMap((body) => body.input)
+        .find((i) => i.type === 'function_call_output');
+      assert.ok(
+        output.output.some((part) => part.type === 'input_image' && part.image_url === image),
+      );
+      assert.ok(!JSON.stringify(first).includes('base64'));
       assert.deepEqual(hooks, ['tool.before', 'tool.after']);
       await h.closeSession(session.id);
       await h.dispose();

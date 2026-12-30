@@ -28,6 +28,14 @@ const apps = {
     },
   ],
 };
+const uniqueApp = {
+  content: [
+    {
+      type: 'text',
+      text: 'Apps with visible windows, frontmost first: [{"app":"Viewer","pid":77,"windows":[{"window_id":41,"title":"A"}]}]. Selected: none.',
+    },
+  ],
+};
 const jpeg = { type: 'image', data: '/9j/AA==', mimeType: 'image/jpeg' };
 function result(view, extra = {}, text = '[0] AXButton "Play"') {
   return {
@@ -540,18 +548,39 @@ function computerFixture(t) {
   const computer = new Computer(setup, {
     local(stop) {
       state.takeOver = stop;
+      let bound;
       return {
         async request(method, args) {
           if (method === 'resolveApp') {
+            if (bound) throw Error('disconnected');
             if (args.activate) {
+              state.open = args.open;
               state.activated = args.app;
               state.apps = state.restored;
             }
-            return { pids: state.pids ?? [selected.pid] };
+            return { pids: state.pids ?? [selected.pid], ...state.resolve?.(args) };
           }
+          if (method === 'boundApp') {
+            assert.ok(bound?.automatic && bound.agent);
+            assert.deepEqual(args, {
+              ...selected,
+              bundle: appIdentity.bundle,
+              activate: !!args.activate,
+            });
+            return { pids: [selected.pid], ...state.resolve(args) };
+          }
+          if (method === 'startDesktop') {
+            state.desktop = true;
+            return { ready: true };
+          }
+          if (method === 'ocr' && state.ocr) {
+            return state.ocr(args);
+          }
+          if (method === 'sameRegion' && state.sameRegion) return state.sameRegion(args);
           if (method === 'start') {
             state.chooser.push(args);
             if (state.cancel) return { cancelled: true };
+            bound = args;
             return {
               pid: selected.pid,
               window: windowId,
@@ -559,6 +588,7 @@ function computerFixture(t) {
               cursor: state.hasCursor,
             };
           }
+          if (method === 'validate' && state.offscreen) return { error: 'window_not_ready' };
           if (method === 'validate')
             return {
               pid: selected.pid,
@@ -589,9 +619,11 @@ function computerFixture(t) {
         },
       };
     },
-    driver(reviewedPid) {
+    driver(reviewedPid, lost) {
+      state.disconnected = lost;
+      state.connections = (state.connections ?? 0) + 1;
       if (reviewedPid !== undefined) state.reviewed.push(reviewedPid);
-      return new Driver(
+      const driver = new Driver(
         {
           async request(method, params, timeout, progress) {
             if (method === 'initialize')
@@ -607,7 +639,10 @@ function computerFixture(t) {
             const { name, arguments: args } = params;
             if (name === 'apps') {
               assert.equal(reviewedPid, undefined);
-              if (args.select !== undefined) assert.equal(args.select, selected.pid);
+              if (args.select !== undefined) {
+                assert.equal(args.select, selected.pid);
+                (state.bindings ??= []).push(args.select);
+              }
               return state.apps ?? apps;
             }
             if (name !== 'computer' && state.registry) return state.registry(name, args);
@@ -650,7 +685,8 @@ function computerFixture(t) {
                 ...result(
                   null,
                   { window: null, source: null },
-                  'preview unavailable. Observe again before deciding whether to retry.',
+                  state.unavailableReason ??
+                    'preview unavailable. Observe again before deciding whether to retry.',
                 ),
                 isError: true,
               };
@@ -662,6 +698,11 @@ function computerFixture(t) {
               'Current view ' + view + ' · window ' + windowId + '\n' + state.controls,
             );
             if (state.frame) snapshot.content[1] = state.frame;
+            if (state.liveBounds)
+              snapshot.content.unshift({
+                type: 'text',
+                text: 'Windows: ' + JSON.stringify({ [windowId]: { bounds: state.liveBounds } }),
+              });
             return snapshot;
           },
           close() {},
@@ -669,6 +710,11 @@ function computerFixture(t) {
         },
         reviewedPid,
       );
+      driver.surface = async (...args) => {
+        assert.ok(state.surface, 'A native surface requires a test fixture');
+        return state.surface(...args);
+      };
+      return driver;
     },
   });
   t.after(() => computer.stop());
@@ -685,6 +731,9 @@ function computerFixture(t) {
       'a'.repeat(64),
       state.autoSelect,
       state.showCursor,
+      state.direct,
+      undefined,
+      state.access,
     );
   return { run, state, computer };
 }
@@ -784,6 +833,41 @@ test('an offscreen app is activated and the previous unrelated window never ente
   assert.equal((await run({ action: 'observe', app: 'Other' })).status, 'different_target');
   assert.equal(state.reads, 1);
 });
+test('a Stage Manager thumbnail is restored and the same window must settle before reading', async (t) => {
+  const { run, state } = computerFixture(t);
+  state.autoSelect = true;
+  state.apps = state.restored = uniqueApp;
+  let polls = 0;
+  state.resolve = () => {
+    if (!state.activated) return { thumbnails: [windowId] };
+    return { sizes: { [windowId]: ++polls < 3 ? [312, 225] : [800, 552] } };
+  };
+  const result = await run({ action: 'observe', app: 'Viewer' });
+  assert.equal(state.activated, 'Viewer');
+  assert.equal(state.open, undefined);
+  assert.ok(polls >= 4);
+  assert.equal(result.status, 'observed');
+  assert.equal(state.chooser.length, 1);
+  assert.equal(state.reads, 1);
+});
+test('opening an app needs an explicit name and human origin and cannot follow another process', async (t) => {
+  const { state, run } = computerFixture(t);
+  const observe = { action: 'observe', app: 'Viewer', open: true };
+  assert.equal((await run({ action: 'observe', open: true })).status, 'invalid_input');
+  assert.equal((await run({ ...observe, vision: 'true' })).status, 'invalid_input');
+  assert.equal(
+    (await run(observe, { goalSession: true, trigger: { kind: 'session' } })).status,
+    'interactive_run_required',
+  );
+  assert.equal(state.activated, undefined);
+  state.restored = uniqueApp;
+  state.resolve = (args) => (args.open ? {} : { pids: [999] });
+  assert.equal((await run(observe)).status, 'target_lost');
+  assert.equal(state.open, true);
+  assert.equal(state.chooser.length, 0);
+  assert.equal(state.reads, 0);
+});
+
 test('missing apps, cancellation and explicit stop cannot loop back to the picker', async (t) => {
   const { run, state, computer } = computerFixture(t);
   state.pids = [];
@@ -1006,6 +1090,814 @@ const pixelFrame = {
   mimeType: 'image/png',
   data: 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZkAAAAASUVORK5CYII=',
 };
+function chatFixture(t) {
+  const fixture = computerFixture(t);
+  const { state, computer } = fixture;
+  state.autoSelect = state.allowRun = true;
+  state.restored = state.apps = uniqueApp;
+  const pixels = Buffer.from(pixelFrame.data, 'base64');
+  pixels.writeUInt32BE(384, 16);
+  pixels.writeUInt32BE(192, 20);
+  state.frame = { ...pixelFrame, data: pixels.toString('base64') };
+  state.registry = (name, args) => {
+    assert.equal(name, 'get_window_state');
+    assert.equal(args.display_only, true);
+    assert.equal(args.pid, selected.pid);
+    assert.equal(args.window_id, windowId);
+    return {
+      content: [jpeg],
+      structuredContent: {
+        window_id: windowId,
+        pid: selected.pid,
+        display_only: true,
+        screenshot_frame_valid: true,
+        screenshot_width: 1600,
+        screenshot_height: 800,
+        screenshot_mime_type: jpeg.mimeType,
+      },
+    };
+  };
+  state.ocr = ({ region }) => ({
+    width: 1600,
+    height: 800,
+    cropWidth: region ? 800 : 1600,
+    cropHeight: region ? 400 : 800,
+    truncated: false,
+    lines: [
+      { text: '文件传输助手', x: 0.125, y: 0.125, width: 0.25, height: 0.25, confidence: 0.95 },
+    ],
+  });
+  const inspect = (query, runId = 'one') =>
+    computer.inspectBound(
+      { runId, origin: { conversationId: 'main', runId, trigger: { kind: 'human' } } },
+      false,
+      'a'.repeat(64),
+      query,
+    );
+  return { ...fixture, inspect };
+}
+test('Drive requires separate consent and a human run and releases stale views on app switches', async (t) => {
+  const { state, run } = chatFixture(t);
+  const images = [];
+  const open = { action: 'open_app', app: 'Viewer' };
+  assert.equal((await run(open)).status, 'drive_required');
+  assert.equal((await run({ action: 'observe', scope: 'desktop' })).status, 'drive_required');
+  assert.equal(state.chooser.length, 0);
+  state.access = { drive: true, attachImage: (image) => images.push(image) };
+  assert.equal(
+    (await run(open, { goalSession: true, trigger: { kind: 'session' } })).status,
+    'drive_required',
+  );
+  state.direct = false;
+  assert.equal((await run(open)).status, 'drive_required');
+  state.direct = true;
+  assert.equal((await run({ action: 'switch_display', displayId: 0 })).status, 'invalid_input');
+  assert.equal((await run({ action: 'open_app' })).status, 'invalid_input');
+  const observed = await run(open, { goalSession: true });
+  assert.equal(observed.vision.imageAttached, true);
+  assert.equal(images.length, 1);
+  assert.doesNotMatch(JSON.stringify(observed), /base64/);
+  const result = await run(
+    { action: 'insert', text: 'Test', view: observed.view },
+    { goalSession: true },
+  );
+  assert.equal(result.verifyEffect, true);
+  assert.equal(result.vision.imageAttached, true);
+  assert.equal(images.length, 2);
+  const focus = await run(
+    { action: 'focus_window', app: 'Viewer', title: 'A' },
+    { goalSession: true },
+  );
+  assert.equal(focus.status, 'observed');
+  assert.equal(
+    (await run({ action: 'key', key: 'enter', view: result.view }, { goalSession: true })).status,
+    'stale_view',
+  );
+  assert.equal(state.writes.length, 1);
+});
+const appIdentity = { pid: selected.pid, bundle: 'test.chat' };
+const standardWindow = { window: windowId, title: 'A', width: 800, height: 552, standard: true };
+function cgWindow(id, width = 800, height = 552) {
+  return {
+    window_id: id,
+    pid: selected.pid,
+    app_name: 'Viewer',
+    layer: 0,
+    is_on_screen: true,
+    title: id === windowId ? 'A' : 'B',
+    bounds: { x: 0, y: 40, width, height },
+  };
+}
+function appWindows(state, ax, cg) {
+  const registry = state.registry;
+  state.access = { ...state.access, drive: true };
+  state.resolve = () => ({ bundle: appIdentity.bundle, active: true });
+  state.registry = (name, args) => {
+    if (name !== 'list_windows') return registry(name, args);
+    assert.deepEqual(args, { pid: selected.pid, on_screen_only: false });
+    return { structuredContent: { windows: cg() } };
+  };
+  state.raises = [];
+  state.surface = (method, args) => {
+    if (method === 'windows') {
+      assert.deepEqual(args, appIdentity);
+      return { ...appIdentity, windows: ax() };
+    }
+    assert.equal(method, 'restore');
+    assert.deepEqual(args, { ...appIdentity, window: windowId });
+    state.raises.push(args.window);
+    return { pid: args.pid, window: args.window };
+  };
+}
+test('Drive restores only the same bundle, PID and minimized AX window absent from CG', async (t) => {
+  const { state, run } = chatFixture(t);
+  const empty = {
+    content: [
+      { type: 'text', text: 'Apps with visible windows, frontmost first: []. Selected: none.' },
+    ],
+  };
+  state.restored = state.apps = empty;
+  appWindows(
+    state,
+    () => [
+      { ...standardWindow, minimized: !state.raises.length },
+      { ...standardWindow, window: 43, title: 'B', focused: !state.raises.length },
+    ],
+    () => {
+      if (!state.raises.length) return [cgWindow(43)];
+      state.apps = uniqueApp;
+      return [cgWindow(windowId), cgWindow(43)];
+    },
+  );
+  const result = await run({ action: 'restore_window', app: 'Viewer', title: 'A' });
+  assert.equal(result.status, 'observed');
+  assert.equal(result.vision.imageAttached, undefined);
+  assert.deepEqual(state.raises, [windowId]);
+  assert.equal(state.open, undefined);
+  assert.equal(state.writes.length, 0);
+});
+test('task open waits for active Stage Manager tiles and ignores auxiliary window churn', async (t) => {
+  const { state, run } = liveFixture(t, ({ fast }) => (fast ? 'done "found"' : verified));
+  let polls = 0;
+  appWindows(
+    state,
+    () => [{ ...standardWindow, main: true }],
+    () => [
+      ++polls <= 3 ? cgWindow(windowId, 217, 147) : cgWindow(windowId),
+      cgWindow(100 + polls, 800, 40),
+    ],
+  );
+  const result = await run({ ...taskInput, open: true });
+  assert.equal(result.status, 'completed');
+  assert.ok(polls >= 5);
+  assert.deepEqual(
+    state.chooser[0].windows.map((w) => w.window),
+    [windowId],
+  );
+  assert.equal(state.writes.length, 0);
+});
+test('a window that shrinks to a Stage Manager tile after selection cannot receive input', async (t) => {
+  const { state, run } = chatFixture(t);
+  appWindows(
+    state,
+    () => [standardWindow],
+    () => [cgWindow(windowId)],
+  );
+  const first = await run({ action: 'open_app', app: 'Viewer' });
+  assert.equal(first.status, 'observed');
+  state.liveBounds = { width: 92, height: 111 };
+  const denied = await run({ action: 'key', key: 'enter', view: first.view });
+  assert.equal(denied.status, 'window_not_ready');
+  assert.equal(denied.stage, 'controls');
+  assert.equal(denied.view, undefined);
+  assert.equal(state.reservations, 0);
+  assert.equal(state.writes.length, 0);
+  assert.equal((await run({ action: 'list_windows', app: 'Viewer' })).status, 'listed');
+});
+
+test('mid-turn recovery checks the original ID and pixels before any input', async (t) => {
+  for (const scenario of ['same', 'changed', 'replaced']) {
+    const { state, run } = chatFixture(t);
+    const currentID = () => (state.liveBounds && scenario === 'replaced' ? 42 : windowId);
+    appWindows(
+      state,
+      () => [{ ...standardWindow, window: currentID(), focused: true }],
+      () => [state.liveBounds ? cgWindow(currentID(), 92, 111) : cgWindow(currentID())],
+    );
+    const first = await run({ action: 'open_app', app: 'Viewer' });
+    assert.equal(first.status, 'observed');
+    state.liveBounds = { width: 92, height: 111 };
+    const surface = state.surface;
+    state.surface = (method, args) => {
+      const result = surface(method, args);
+      if (method === 'restore') {
+        delete state.liveBounds;
+        if (scenario === 'changed') {
+          const bytes = Buffer.from(state.frame.data, 'base64');
+          bytes[bytes.length - 1] ^= 1;
+          state.frame = { ...state.frame, data: bytes.toString('base64') };
+        }
+      }
+      return result;
+    };
+    const action = await run({ action: 'key', key: 'enter', view: first.view });
+    assert.equal(
+      action.status,
+      { same: 'executed', changed: 'stale_view', replaced: 'target_lost' }[scenario],
+    );
+    assert.deepEqual(state.raises, scenario === 'replaced' ? [] : [windowId]);
+    assert.equal(state.writes.length, scenario === 'same' ? 1 : 0);
+    assert.equal(state.chooser.length, 1);
+  }
+});
+
+test('an offscreen AX target must return to the same grant before a row click', async (t) => {
+  const { state, run } = liveFixture(t, ({ turn, fast }) => {
+    if (turn === 1) {
+      state.offscreen = true;
+      return 'click_row 1';
+    }
+    return fast ? 'done "selected"' : verified;
+  });
+  state.controls = '- [1] AXButton "Inbox"';
+  appWindows(
+    state,
+    () => [standardWindow],
+    () => (state.offscreen ? [] : [cgWindow(windowId)]),
+  );
+  const surface = state.surface;
+  state.surface = (method, args) => {
+    const result = surface(method, args);
+    if (method === 'restore') state.offscreen = false;
+    return result;
+  };
+  const result = await run({ ...taskInput, goal: 'Select Inbox' });
+  assert.equal(result.status, 'completed');
+  assert.deepEqual(state.raises, [windowId]);
+  assert.deepEqual(state.writes, [{ click: { row: 1 } }]);
+  assert.equal(state.chooser.length, 1);
+});
+
+test('task observation restores only the bound window when it shrinks after an AX click', async (t) => {
+  for (const change of ['before', 'during', 'replaced', 'persistent']) {
+    const { state, run, frames } = liveFixture(t, ({ turn }) => {
+      if (turn === 1) return 'click_row 1';
+      if (turn === 2) {
+        if (change !== 'during') shrink();
+        return 'vision';
+      }
+      return 'pause "checked"';
+    });
+    const shrink = () => (state.liveBounds = { width: 92, height: 111 });
+    const current = () => (state.liveBounds && change === 'replaced' ? 42 : windowId);
+    state.controls = state.nextControls = '- [1] AXTextField "Search"';
+    state.sent = true;
+    appWindows(
+      state,
+      () => [{ ...standardWindow, window: current() }],
+      () => [
+        state.liveBounds && !state.raises.length
+          ? cgWindow(current(), 92, 111)
+          : cgWindow(current()),
+      ],
+    );
+    const surface = state.surface,
+      ocr = state.ocr;
+    state.surface = (method, args) => {
+      const result = surface(method, args);
+      if (method === 'restore' && change !== 'persistent') delete state.liveBounds;
+      return result;
+    };
+    state.ocr = (args) => {
+      if (change === 'during' && !state.raises.length) shrink();
+      return ocr(args);
+    };
+    const result = await run({ ...taskInput, goal: 'Search for Example' });
+    const recovered = change === 'before' || change === 'during';
+    assert.equal(
+      result.reason,
+      recovered ? 'model_pause' : change === 'replaced' ? 'target_lost' : 'window_not_ready',
+      change,
+    );
+    assert.equal(frames.filter((f) => f.image).length, recovered ? 1 : 0);
+    assert.deepEqual(state.raises, change === 'replaced' ? [] : [windowId]);
+    assert.deepEqual(state.writes, [{ click: { row: 1 } }]);
+    assert.equal(state.chooser.length, 1);
+  }
+});
+
+test('a failed mid-task restore reports the stage and safe cause without reserving input', async (t) => {
+  const { state, run } = liveFixture(t, () => {
+    state.liveBounds = { width: 92, height: 111 };
+    return 'click 400 200';
+  });
+  appWindows(
+    state,
+    () => [standardWindow],
+    () => [cgWindow(windowId)],
+  );
+  state.resolve = () => {
+    if (state.liveBounds) throw Error('disconnected');
+    return { bundle: appIdentity.bundle, active: true };
+  };
+  const result = await run(taskInput);
+  assert.equal(result.reason, 'unavailable');
+  assert.equal(result.stage, 'restore');
+  assert.equal(result.cause, 'disconnected');
+  assert.equal(result.lastDispatch, 'unattempted');
+  assert.equal(state.reservations, 0);
+  assert.deepEqual(state.writes, []);
+});
+
+test('a thumbnail returned during high-resolution capture is never attached or used for OCR', async (t) => {
+  const { state, run } = chatFixture(t);
+  const get = state.registry;
+  let attached = 0;
+  state.registry = (...args) => {
+    const result = get(...args);
+    result.structuredContent.window_bounds = { width: 92, height: 111 };
+    return result;
+  };
+  state.access = { attachImage: () => attached++ };
+  appWindows(
+    state,
+    () => [standardWindow],
+    () => [cgWindow(windowId)],
+  );
+  const result = await run({ action: 'open_app', app: 'Viewer' });
+  assert.equal(result.status, 'window_not_ready');
+  assert.equal(result.stage, 'vision');
+  assert.equal(result.view, undefined);
+  assert.equal(attached, 0);
+  assert.equal(state.writes.length, 0);
+});
+
+test('application selection follows AX focus, then main, without guessing between documents', async (t) => {
+  for (const preference of ['focused', 'main', 'neither']) {
+    const { state, run } = chatFixture(t);
+    appWindows(
+      state,
+      () => [
+        { ...standardWindow, window: 42, title: 'B', main: preference === 'focused' },
+        { ...standardWindow, [preference]: true },
+      ],
+      () => [cgWindow(42), cgWindow(windowId)],
+    );
+    const result = await run({ action: 'observe', app: 'Viewer' });
+    if (preference === 'neither') {
+      assert.equal(result.status, 'ambiguous_target');
+      assert.equal(state.chooser.length, 0);
+    } else {
+      assert.equal(result.status, 'observed');
+      assert.deepEqual(
+        state.chooser[0].windows.map((w) => w.window),
+        [windowId],
+      );
+    }
+    assert.equal(state.raises.length, 0);
+  }
+});
+test('app discovery finds running apps without visible windows and filters installed names without launching', async (t) => {
+  const { state, run } = chatFixture(t);
+  assert.equal((await run({ action: 'list_apps' })).status, 'drive_required');
+  state.access = { drive: true };
+  assert.equal((await run({ action: 'list_apps', open: true })).status, 'invalid_input');
+  state.registry = (name, args) => {
+    assert.equal(name, 'list_apps');
+    assert.deepEqual(args, {});
+    return {
+      structuredContent: {
+        apps: [
+          {
+            name: 'Hidden Viewer',
+            bundle_id: 'test.viewer',
+            running: true,
+            active: false,
+            pid: 7,
+            launch_path: '/private/app',
+          },
+          { name: 'Notes', bundle_id: 'test.editor', running: false, last_used: 'private' },
+        ],
+      },
+    };
+  };
+  assert.deepEqual((await run({ action: 'list_apps' })).apps, [
+    { name: 'Hidden Viewer', bundleId: 'test.viewer', running: true, active: false },
+  ]);
+  assert.deepEqual((await run({ action: 'list_apps', app: 'EDITOR' })).apps, [
+    { name: 'Notes', bundleId: 'test.editor', running: false, active: false },
+  ]);
+  state.resolve = ({ app, activate, lookupInstalled }) => {
+    assert.equal(activate, false);
+    if (app === '笔记本' && lookupInstalled) return { bundle: 'test.editor', pids: [] };
+    return app === '预览工具' ? { bundle: 'test.viewer' } : {};
+  };
+  assert.deepEqual((await run({ action: 'list_apps', app: '笔记本' })).apps, [
+    { name: 'Notes', bundleId: 'test.editor', running: false, active: false },
+  ]);
+  assert.deepEqual((await run({ action: 'list_apps', app: '预览工具' })).apps, [
+    { name: 'Hidden Viewer', bundleId: 'test.viewer', running: true, active: false },
+  ]);
+  assert.equal(state.activated, undefined);
+  assert.equal(state.chooser.length, 0);
+  assert.equal(state.reads, 0);
+});
+test('hidden apps are unhidden by PID before AX discovery and never reopened as empty', async (t) => {
+  const { state, run } = chatFixture(t);
+  let hidden = true;
+  appWindows(
+    state,
+    () => (hidden ? [] : [{ ...standardWindow, focused: true }]),
+    () => [cgWindow(windowId)],
+  );
+  state.resolve = ({ pid, activate, open }) => {
+    if (activate) {
+      assert.equal(open, undefined);
+      assert.equal(pid, selected.pid);
+      hidden = false;
+    }
+    return { ...appIdentity, active: !hidden, hidden };
+  };
+  assert.equal((await run({ action: 'observe', app: 'Viewer' })).status, 'observed');
+  assert.equal(hidden, false);
+  assert.deepEqual(state.raises, []);
+  assert.equal(state.chooser.length, 1);
+});
+test('scoped inventory lists minimized and off-Space windows without activating or granting access', async (t) => {
+  const { state, run } = chatFixture(t);
+  appWindows(
+    state,
+    () => [
+      { ...standardWindow, minimized: true },
+      { ...standardWindow, window: 42, title: 'B', main: true },
+      { ...standardWindow, window: 43, title: 'Floating', standard: false },
+    ],
+    () => [{ ...cgWindow(42), on_current_space: false }, cgWindow(43)],
+  );
+  const list = await run({ action: 'list_windows', app: 'Viewer' });
+  assert.equal(list.status, 'listed');
+  assert.equal(list.running, true);
+  assert.deepEqual(
+    list.windows.map((w) => [w.window, w.minimized, w.main, w.ready]),
+    [
+      [windowId, true, false, false],
+      [42, false, true, false],
+    ],
+  );
+  assert.equal(state.activated, undefined);
+  assert.deepEqual(state.raises, []);
+  assert.equal(state.chooser.length, 0);
+  assert.equal(state.reads, 0);
+});
+test('a true small window and a sparse AX application can each be observed', async (t) => {
+  for (const sparse of [true, false]) {
+    const { state, run } = chatFixture(t);
+    appWindows(
+      state,
+      () => (sparse ? [] : [{ ...standardWindow, width: 210, height: 140 }]),
+      () => [
+        sparse ? cgWindow(windowId) : cgWindow(windowId, 210, 140),
+        { ...cgWindow(88), kind: 'passive_popup' },
+        { ...cgWindow(89), pid: 999 },
+        { ...cgWindow(90), layer: 12 },
+      ],
+    );
+    assert.equal((await run({ action: 'observe', app: 'Viewer' })).status, 'observed');
+    assert.deepEqual(
+      state.chooser[0].windows.map((w) => w.window),
+      [windowId],
+    );
+    assert.deepEqual(state.raises, []);
+  }
+});
+test('duplicate exact titles stay ambiguous even if one of the documents has focus', async (t) => {
+  const { state, run } = chatFixture(t);
+  appWindows(
+    state,
+    () => [
+      { ...standardWindow, focused: true },
+      { ...standardWindow, window: 42 },
+    ],
+    () => [cgWindow(windowId), cgWindow(42)],
+  );
+  assert.equal(
+    (await run({ action: 'focus_window', app: 'Viewer', title: 'A' })).status,
+    'ambiguous_target',
+  );
+  assert.deepEqual(state.raises, []);
+  assert.equal(state.chooser.length, 0);
+});
+test('an automatic open reopens a running app with no windows once, before binding a window', async (t) => {
+  const { state, run } = chatFixture(t);
+  let reopens = 0;
+  appWindows(
+    state,
+    () => (reopens ? [{ ...standardWindow, focused: true }] : []),
+    () => (reopens ? [cgWindow(windowId)] : []),
+  );
+  state.resolve = ({ open, pid }) => {
+    if (open && pid === selected.pid) reopens++;
+    return { ...appIdentity, active: true };
+  };
+  assert.equal((await run({ action: 'open_app', app: 'Viewer' })).status, 'observed');
+  assert.equal(reopens, 1);
+  assert.equal(state.chooser.length, 1);
+});
+test('a changed bundle or mismatched restore receipt cannot authorize a replacement window', async (t) => {
+  for (const changed of ['bundle', 'receipt']) {
+    const { state, run } = chatFixture(t);
+    appWindows(
+      state,
+      () => [{ ...standardWindow, minimized: true }],
+      () => [],
+    );
+    if (changed === 'bundle')
+      state.resolve = () => ({ bundle: state.raises.length ? 'another.app' : appIdentity.bundle });
+    else {
+      const request = state.surface;
+      state.surface = (method, args) =>
+        method === 'restore' ? { pid: args.pid, window: 999 } : request(method, args);
+    }
+    assert.equal((await run({ action: 'restore_window', app: 'Viewer' })).status, 'target_lost');
+    assert.equal(state.chooser.length, 0);
+    assert.equal(state.reads, 0);
+  }
+});
+test('a window replaced during a Space switch cannot inherit the observation', async (t) => {
+  const { state, run } = chatFixture(t);
+  appWindows(
+    state,
+    () => [{ ...standardWindow, main: true, window: state.raises.length ? 99 : windowId }],
+    () =>
+      state.raises.length ? [cgWindow(99)] : [{ ...cgWindow(windowId), on_current_space: false }],
+  );
+  assert.equal((await run({ action: 'focus_window', app: 'Viewer' })).status, 'target_lost');
+  assert.deepEqual(state.raises, [windowId]);
+  assert.equal(state.chooser.length, 0);
+  assert.equal(state.reads, 0);
+});
+test('desktop views use point coordinates, isolate alternate displays and reject stale keyboard input', async (t) => {
+  const { state, run } = chatFixture(t);
+  const images = [];
+  state.access = { drive: true, attachImage: (image) => images.push(image) };
+  state.desktopFrame = { width: 800, height: 400, primary: 2 };
+  state.surface = async (method, { displayId = 2 }) => {
+    assert.equal(method, 'display');
+    return {
+      displayId,
+      primary: displayId === 2,
+      displays: [
+        { id: 2, x: 0, y: 0, width: 800, height: 400 },
+        { id: 4, x: -800, y: 0, width: 800, height: 400 },
+      ],
+      displayWidth: 800,
+      displayHeight: 400,
+      width: 1600,
+      height: 800,
+      image: 'data:image/jpeg;base64,' + jpeg.data,
+    };
+  };
+  const list = await run({ action: 'list_windows', app: 'Viewer' });
+  assert.deepEqual(list.windows, [{ app: 'Viewer', window: windowId, title: 'A' }]);
+  const desktop = await run({ action: 'observe', scope: 'desktop' });
+  assert.equal(desktop.status, 'observed');
+  assert.deepEqual(desktop.desktopFrame, { width: 800, height: 400 });
+  assert.deepEqual(desktop.lines[0].point, { x: 200, y: 100 });
+  assert.equal(images.length, 1);
+  assert.doesNotMatch(JSON.stringify(desktop), /base64/);
+  const secondary = await run({ action: 'switch_display', displayId: 4 });
+  assert.equal(secondary.displayId, 4);
+  assert.equal(secondary.lines[0].point, undefined);
+  assert.equal(secondary.desktopFrame, undefined);
+  assert.equal(
+    (await run({ action: 'click', scope: 'desktop', x: 50, y: 100, view: desktop.view })).status,
+    'stale_view',
+  );
+  assert.equal(
+    (await run({ action: 'key', key: 'enter', view: secondary.view })).status,
+    'stale_view',
+  );
+  assert.equal(state.prompts.length, 0);
+  assert.equal(state.writes.length, 0);
+});
+test('unavailable and protected displays fail closed without a model image', async (t) => {
+  const { state, run } = chatFixture(t);
+  const sent = [];
+  state.access = { drive: true, attachImage: (url) => sent.push(url) };
+  state.surface = () => ({ error: 'protected_app' });
+  assert.equal((await run({ action: 'observe', scope: 'desktop' })).status, 'protected_app');
+  assert.deepEqual(sent, []);
+  assert.equal(state.writes.length, 0);
+});
+test('temporary empty window inventories during navigation retry only reads', async (t) => {
+  const { state, run } = chatFixture(t);
+  state.access = { drive: true };
+  state.unavailableReads = [1, 2, 5];
+  state.unavailableReason =
+    'authorized app has no visible windows. Observe again before deciding whether to retry.';
+  const first = await run({ action: 'open_app', app: 'Viewer' });
+  assert.equal(first.status, 'observed');
+  const typed = await run({ action: 'insert', text: 'draft', view: first.view });
+  assert.equal(typed.status, 'executed');
+  assert.equal(typed.verifyEffect, true);
+  assert.equal(state.writes.length, 1);
+  assert.equal(state.chooser.length, 1);
+});
+test('a stopped Live selection after a Space switch rebinds only the same PID for a read', async (t) => {
+  const { state, run } = chatFixture(t);
+  state.access = { drive: true, shareImages: true };
+  state.unavailableReason = 'authorized app has no visible windows. Use apps to select an app.';
+  state.unavailableReads = [1];
+  const first = await run({ action: 'open_app', app: 'Viewer' });
+  assert.equal(first.status, 'observed');
+  assert.equal(first.vision.aligned, true);
+  assert.equal(state.chooser.length, 1);
+  assert.deepEqual(state.bindings, [selected.pid, selected.pid]);
+  assert.equal(state.writes.length, 0);
+  const status = await run({ action: 'status' });
+  assert.equal(status.driver, 'available');
+  assert.equal(status.taskAvailable, false);
+  assert.equal(status.taskUnavailableReason, 'visual_model_unavailable');
+  assert.equal(status.imageAvailable, false);
+  assert.equal(status.imageUnavailableReason, 'tool_image_unsupported');
+  assert.match(status.help, /individual calls/);
+  state.access.attachImage = () => {};
+  const attached = await run({ action: 'status' });
+  assert.equal(attached.imageAvailable, true);
+  assert.equal(attached.taskAvailable, false);
+  assert.equal(attached.imageUnavailableReason, undefined);
+});
+
+test('exhausted window recovery permits inventory in the same run without replaying input', async (t) => {
+  const { state, run } = chatFixture(t);
+  state.access = { drive: true };
+  state.unavailableReason = 'authorized app has no visible windows. Use apps to select an app.';
+  state.unavailableReads = [1, 2, 3];
+  const opened = await run({ action: 'open_app', app: 'Viewer' });
+  assert.equal(opened.status, 'window_not_ready');
+  assert.equal(opened.view, undefined);
+  assert.equal(state.reads, 3);
+  state.registry = (name) => {
+    assert.equal(name, 'list_apps');
+    return { structuredContent: { apps: [{ name: 'Viewer', running: true }] } };
+  };
+  assert.equal((await run({ action: 'list_apps', app: 'Viewer' })).status, 'listed');
+  assert.equal(state.writes.length, 0);
+});
+
+test('a redraw during OCR discards its first image while preserving the single window grant', async (t) => {
+  const { state, run } = chatFixture(t);
+  const images = [];
+  state.access = { drive: true, attachImage: (url) => images.push(url) };
+  const recognize = state.ocr;
+  let reads = 0;
+  state.ocr = (args) => {
+    const result = recognize(args);
+    if (++reads === 1) {
+      const bytes = Buffer.from(state.frame.data, 'base64');
+      bytes[bytes.length - 1] ^= 1;
+      state.frame = { ...state.frame, data: bytes.toString('base64') };
+      result.lines[0].text = 'old';
+    }
+    return result;
+  };
+  const result = await run({ action: 'observe', app: 'Viewer', vision: true });
+  assert.equal(result.vision.aligned, true);
+  assert.equal(result.vision.lines[0].text, '文件传输助手');
+  assert.equal(reads, 2);
+  assert.equal(images.length, 1);
+  assert.equal(state.chooser.length, 1);
+  assert.equal(state.writes.length, 0);
+});
+test('Drive can inspect the inventory after a missing app but cannot reopen after cancellation', async (t) => {
+  const { state, run } = chatFixture(t);
+  state.access = { drive: true };
+  state.pids = [];
+  assert.equal((await run({ action: 'open_app', app: 'Viewer' })).status, 'app_not_found');
+  assert.equal((await run({ action: 'list_windows' })).status, 'listed');
+  state.pids = [selected.pid];
+  state.cancel = true;
+  assert.equal((await run({ action: 'focus_window', app: 'Viewer' })).status, 'cancelled');
+  assert.equal((await run({ action: 'list_windows' })).status, 'stopped');
+  assert.equal(state.writes.length, 0);
+});
+test('a changed visual frame blocks Enter even when the AX tree is unchanged', async (t) => {
+  const { state, run } = chatFixture(t);
+  state.access = { drive: true };
+  const first = await run({ action: 'open_app', app: 'Viewer' });
+  assert.equal(first.vision.aligned, true);
+  const bytes = Buffer.from(state.frame.data, 'base64');
+  bytes[bytes.length - 1] ^= 1;
+  state.frame = { ...state.frame, data: bytes.toString('base64') };
+  assert.equal((await run({ action: 'key', key: 'enter', view: first.view })).status, 'stale_view');
+  assert.equal(state.writes.length, 0);
+  assert.equal(state.reservations, 0);
+});
+test('focus refuses an ambiguous AX target and does not reuse an existing thumbnail', async (t) => {
+  const { state, run } = chatFixture(t);
+  state.access = { drive: true };
+  state.restored = apps;
+  state.resolve = () => ({ bundle: 'test.chat' });
+  state.surface = () => ({ error: 'ambiguous_target' });
+  assert.equal(
+    (await run({ action: 'focus_window', app: 'Viewer', title: 'A' })).status,
+    'ambiguous_target',
+  );
+  assert.equal(state.chooser.length, 0);
+  assert.equal(state.writes.length, 0);
+});
+test('a desktop-only view needs approval and is consumed by a single scaled click', async (t) => {
+  const { state, run } = chatFixture(t);
+  state.access = { drive: true };
+  state.desktopFrame = { width: 800, height: 400, primary: 2 };
+  state.surface = () => ({
+    displayId: 2,
+    primary: true,
+    displays: [{ id: 2, x: 0, y: 0, width: 800, height: 400 }],
+    displayWidth: 800,
+    displayHeight: 400,
+    width: 1600,
+    height: 800,
+    image: 'data:image/jpeg;base64,' + jpeg.data,
+  });
+  state.registry = (name, args) => {
+    assert.equal(state.prompts.length, 1);
+    if (name === 'get_desktop_state')
+      return {
+        structuredContent: {
+          display: 'primary',
+          screen_width: 800,
+          screen_height: 400,
+          screenshot_width: 400,
+          screenshot_height: 200,
+          capture_id: 'test',
+        },
+      };
+    state.writes.push({ name, args });
+    return { content: [], structuredContent: { effect: 'unverifiable' } };
+  };
+  const observed = await run({ action: 'observe', scope: 'desktop' });
+  const click = {
+    action: 'click',
+    scope: 'desktop',
+    ...observed.lines[0].point,
+    view: observed.view,
+  };
+  const result = await run(click);
+  assert.equal(result.status, 'sent');
+  assert.notEqual(result.view, observed.view);
+  assert.equal((await run(click)).status, 'stale_view');
+  assert.equal(state.writes.length, 1);
+  assert.equal(state.writes[0].args.x, 100);
+  assert.equal(state.writes[0].args.y, 50);
+  assert.equal(state.chooser.length, 0);
+});
+test('a visual read and filtered inspection reuse the task grant and map a crop to the latest click view', async (t) => {
+  const { run, state, inspect } = chatFixture(t);
+  const opened = await run({ action: 'observe', app: 'Viewer', open: true, vision: true });
+  assert.equal(opened.status, 'observed');
+  assert.equal(state.open, true);
+  assert.deepEqual(opened.vision.lines[0].point, { x: 96, y: 48 });
+  assert.equal((await inspect({ app: 'Other' })).status, 'different_target');
+  assert.equal((await inspect({}, 'other')).status, 'busy');
+  const read = await inspect({
+    app: 'Viewer',
+    text: '文件传输助手',
+    region: { x: 0.5, y: 0.25, width: 0.5, height: 0.5 },
+  });
+  assert.equal(read.status, 'ok');
+  assert.equal(read.controls, undefined);
+  assert.equal(read.aligned, true);
+  assert.deepEqual(read.lines[0].point, { x: 240, y: 72 });
+  assert.deepEqual(read.mapping, { left: 800, top: 200, scaleX: 0.24, scaleY: 0.24 });
+  assert.doesNotMatch(JSON.stringify(read), /digest|base64|AXButton/);
+  const click = { action: 'click', ...read.lines[0].point };
+  assert.equal((await run({ ...click, view: opened.view })).status, 'stale_view');
+  assert.equal((await run({ ...click, view: read.view })).status, 'executed');
+  assert.equal(state.writes.length, 1);
+  assert.equal(state.chooser.length, 1);
+  assert.equal(state.prompts.length, 0);
+  await run({ action: 'stop' });
+  assert.equal((await inspect({})).status, 'stopped');
+});
+test('changed controls during recognition suppress OCR points and a read does not elevate task permissions', async (t) => {
+  const { run, state, inspect } = chatFixture(t);
+  state.autoSelect = state.allowRun = false;
+  const opened = await run({ action: 'observe', app: 'Viewer' });
+  const recognize = state.ocr;
+  state.ocr = (args) => {
+    state.controls = '- [0] AXWindow "Different conversation"';
+    return recognize(args);
+  };
+  const read = await inspect({ text: '文件传输助手' });
+  assert.equal(read.aligned, false);
+  assert.equal(read.lines[0].point, undefined);
+  assert.equal((await run({ action: 'key', view: read.view, key: 'enter' })).status, 'stale_view');
+  assert.equal(state.prompts.length, 0);
+  assert.equal((await run({ action: 'click', view: opened.view, row: 0 })).status, 'stale_view');
+  assert.equal(state.chooser.length, 1);
+  assert.equal(state.writes.length, 0);
+});
 test('a batch checks all controls, shows one ordered review and sends one Live turn with per-step evidence', async (t) => {
   const { run, state } = computerFixture(t);
   const { view } = await run({ action: 'observe' });
@@ -1788,5 +2680,1138 @@ test('disabled, cancelled, foreground and stale actions never draw a background 
       scenario === 'cancelled' ? 'cancelled' : scenario === 'stale' ? 'stale_view' : 'executed',
     );
     assert.deepEqual(state.cursorMarks, []);
+  }
+});
+
+const taskInput = {
+  action: 'task',
+  app: 'Viewer',
+  goal: 'Open the fixture row and verify its heading',
+};
+function withAX(state) {
+  const registry = state.registry;
+  state.axReads = [];
+  let last,
+    revision = 0;
+  state.registry = (name, args) => {
+    if (name !== 'get_window_state' || args.include_screenshot !== false)
+      return registry(name, args);
+    assert.deepEqual(args, {
+      pid: selected.pid,
+      window_id: windowId,
+      tree_format: 'both',
+      include_accessibility_tree: true,
+      include_screenshot: false,
+      ...(args.since && { since: args.since }),
+    });
+    state.axReads.push(args.since);
+    const snapshot_id = 's' + state.axReads.length.toString(16).padStart(8, '0');
+    const unchanged = state.controls === last;
+    if (!unchanged) revision++;
+    last = state.controls;
+    const reply =
+      state.axReply?.(args, snapshot_id) ??
+      (unchanged && args.since
+        ? { since: args.since, since_status: 'no_change', tree_diff: 'no change', elements: [] }
+        : { tree_markdown: state.controls });
+    return {
+      structuredContent: {
+        pid: selected.pid,
+        window_id: windowId,
+        snapshot_id,
+        ui_tree_revision: revision,
+        ...reply,
+      },
+    };
+  };
+}
+
+function liveFixture(t, decide) {
+  const fixture = chatFixture(t),
+    { state } = fixture;
+  const registry = state.registry;
+  state.registry = (...args) => {
+    const r = registry(...args);
+    // Minimal SOF metadata. The mocked local OCR operates on the same 1600x800 fixture.
+    r.content = [
+      {
+        ...jpeg,
+        data: Buffer.from([
+          255,
+          216,
+          255,
+          192,
+          0,
+          8,
+          8,
+          3,
+          32,
+          6,
+          64,
+          state.view % 256,
+          255,
+          217,
+        ]).toString('base64'),
+      },
+    ];
+    return r;
+  };
+  withAX(state);
+  const frames = [];
+  const inference = {
+    signal: new AbortController().signal,
+    async complete({ prompt, image, signal, onDelta }) {
+      const { untrustedWindow, mode, goal, history, target } = JSON.parse(
+        prompt.split('\n\n').at(-1),
+      );
+      frames.push({ frame: untrustedWindow, image, mode, goal, history, target });
+      const text = await decide({
+        frame: untrustedWindow,
+        mode,
+        state,
+        fast: !!onDelta,
+        signal,
+        turn: frames.length,
+      });
+      onDelta?.(text.slice(0, 3));
+      onDelta?.(text.slice(3));
+      return { text, usage: { inputTokens: 6, outputTokens: 2 } };
+    },
+  };
+  state.access = { drive: true, shareImages: true, inference };
+  return { ...fixture, frames, inference };
+}
+const verified = JSON.stringify({
+  goal_met: true,
+  keep_running: false,
+  next_plan: '',
+  user_reply: 'Verified',
+});
+test('a window task maps image pixels, reuses one grant, and reviews the new frame without exposing it', async (t) => {
+  const { state, run, frames } = liveFixture(t, ({ turn, fast }) =>
+    fast
+      ? turn === 1
+        ? 'scroll 400 200 0 3'
+        : turn === 2
+          ? 'click 1200 400'
+          : 'done "found"'
+      : verified,
+  );
+  state.sent = true;
+  const result = await run(taskInput, { goalSession: true });
+  assert.equal(result.status, 'completed');
+  assert.equal(result.lastDispatch, 'sent');
+  assert.equal(result.actions, 2);
+  assert.equal(result.summary, 'Verified');
+  assert.deepEqual(result.usage, { tokens: 32, calls: 4, measured: 4 });
+  assert.deepEqual(
+    frames.map((row) => row.frame.seq),
+    [1, 2, 3, 3],
+  );
+  assert.equal(new Set(frames.map((row) => row.image)).size, 3);
+  assert.equal(state.chooser.length, 1);
+  assert.deepEqual(state.writes, [
+    { scroll: { x: 96, y: 48, direction: 'down', amount: 3 } },
+    { click: { point: [288, 96] } },
+  ]);
+  assert.doesNotMatch(JSON.stringify(result), /base64|文件传输助手|controls|view"/);
+  assert.equal((await run(taskInput, { goalSession: true })).status, 'stopped');
+});
+test('stale controls require an entirely new model decision before input', async (t) => {
+  const { run, state, frames } = liveFixture(t, ({ state, fast, turn }) => {
+    if (!fast) return verified;
+    if (turn === 1) {
+      state.controls = '- [0] AXButton "Replacement"';
+      return 'click 105 85';
+    }
+    return turn === 2 ? 'click_row 0' : 'done "checked"';
+  });
+  const result = await run(taskInput);
+  assert.equal(result.status, 'completed', JSON.stringify(result));
+  assert.equal(result.actions, 1);
+  assert.equal(state.chooser.length, 1);
+  assert.match(frames[1].frame.controls, /Replacement/);
+  assert.deepEqual(state.writes, [{ click: { row: 0 } }]);
+});
+test('lost input receipt ends the task without a second command or a second model call', async (t) => {
+  const { state, run, frames } = liveFixture(t, () => 'type "draft"');
+  state.lost = true;
+  const result = await run(taskInput);
+  assert.equal(result.reason, 'unknown_outcome');
+  assert.equal(result.lastDispatch, 'unknown');
+  assert.equal(frames.length, 1);
+  assert.equal(state.writes.length, 1);
+  assert.equal((await run(taskInput)).status, 'stopped');
+});
+test('window tasks reject out-of-bounds clicks, cross-app commands, secure fields and bundled commands', async (t) => {
+  for (const [cmd, reason] of [
+    ['click 1600 0', 'invalid_point'],
+    ['click 200 400\npress Enter', 'invalid_command'],
+    ['open_app "Other"', 'invalid_command'],
+    ['click 5 6', 'secure_input'],
+  ]) {
+    const { state, run } = liveFixture(t, () => cmd);
+    if (reason === 'secure_input') {
+      state.controls = '- [0] AXSecureTextField';
+      state.ocr = () => assert.fail('unexpected visual read');
+    }
+    const result = await run(taskInput);
+    assert.equal(result.reason, reason);
+    if (reason === 'secure_input') assert.equal(state.reads, 0);
+    assert.deepEqual(state.writes, []);
+  }
+});
+test('window tasks require direct intent, image sharing, Drive and a scoped inference handle before capture', async (t) => {
+  const { run, state, inference } = liveFixture(t, () => assert.fail('unexpected inference'));
+  assert.equal(
+    (await run(taskInput, { trigger: { kind: 'session' }, goalSession: true })).status,
+    'drive_required',
+  );
+  assert.equal(
+    (await run(taskInput, { freshBackground: true })).status,
+    'interactive_run_required',
+  );
+  assert.equal((await run({ ...taskInput, model: 'untrusted' })).status, 'invalid_input');
+  state.access = { drive: true, inference };
+  assert.equal((await run(taskInput)).status, 'image_sharing_required');
+  state.access = { drive: true, shareImages: true };
+  assert.equal((await run(taskInput)).status, 'visual_model_unavailable');
+  assert.equal(state.chooser.length, 0);
+});
+test('takeover while thinking aborts model work and blocks late writes and overlapping observations', async (t) => {
+  const pending = Promise.withResolvers();
+  const { state, run } = liveFixture(t, async ({ signal }) => {
+    pending.resolve(signal);
+    await new Promise((resolve) => signal.addEventListener('abort', resolve, { once: true }));
+    return 'click 400 200';
+  });
+  const result = run(taskInput);
+  const signal = await pending.promise;
+  assert.equal((await run({ action: 'observe' })).status, 'busy');
+  state.takeOver();
+  assert.ok(signal.aborted);
+  assert.equal((await result).status, 'cancelled');
+  assert.deepEqual(state.writes, []);
+});
+
+test('repeated stale observations pause at the guard with zero dispatched input', async (t) => {
+  const { state, run, frames } = liveFixture(t, ({ state, turn, fast }) => {
+    if (!fast)
+      return JSON.stringify({
+        goal_met: false,
+        keep_running: true,
+        next_plan: 'Verify new control',
+      });
+    state.controls = '- [0] AXButton "Changed ' + turn + '"';
+    return 'click 105 85';
+  });
+  const result = await run(taskInput);
+  assert.equal(result.status, 'paused');
+  assert.equal(result.reason, 'stale_context');
+  assert.equal(result.lastDispatch, 'unattempted');
+  assert.deepEqual(
+    frames.map((f) => f.mode),
+    ['vision', 'vision', 'review', 'vision'],
+  );
+  assert.deepEqual(state.writes, []);
+});
+
+test('repeated GUI actions force review and halt even when the reviewer asks to continue', async (t) => {
+  const { state, run, frames } = liveFixture(t, ({ fast }) =>
+    fast
+      ? 'scroll 400 200 0 3'
+      : JSON.stringify({ goal_met: false, keep_running: true, next_plan: 'scroll again' }),
+  );
+  const result = await run(taskInput);
+  assert.equal(result.reason, 'cycle', JSON.stringify(result));
+  assert.equal(frames.length, 3);
+  assert.equal(state.writes.length, 2);
+});
+
+test('a complete-looking provisional line is never dispatched after a failed or divergent stream', async (t) => {
+  for (const truncated of [true, false]) {
+    const { state, run, inference } = liveFixture(t, () => assert.fail());
+    inference.complete = async ({ onDelta }) => {
+      onDelta('click 105 85\n');
+      if (truncated) throw Error('lost connection');
+      return { text: 'click 205 185' };
+    };
+    const result = await run(taskInput);
+    assert.equal(result.reason, 'model_failed');
+    assert.deepEqual(state.writes, []);
+  }
+});
+
+test('a missing OS grant keeps its native setup reason and never reaches the model', async (t) => {
+  const { state, run } = liveFixture(t, () => assert.fail());
+  state.accessibility = false;
+  const result = await run(taskInput);
+  assert.equal(result.status, 'paused');
+  assert.equal(result.reason, 'setup_required');
+  assert.deepEqual(state.writes, []);
+});
+
+test(
+  'takeover also interrupts a pending review without waiting on the model',
+  { timeout: 3000 },
+  async (t) => {
+    const blocked = Promise.withResolvers(),
+      entered = Promise.withResolvers();
+    const { state, run } = liveFixture(t, ({ fast, signal }) => {
+      if (fast) return 'done "check"';
+      entered.resolve(signal);
+      return blocked.promise;
+    });
+    const result = run(taskInput);
+    const signal = await entered.promise;
+    state.takeOver();
+    assert.equal((await result).status, 'cancelled');
+    assert.ok(signal.aborted);
+    blocked.resolve(verified);
+    assert.deepEqual(state.writes, []);
+  },
+);
+
+const richTree = '- [1] AXButton "Inbox"\n- [2] AXButton "Archive"\n- [3] AXButton "Drafts"';
+test('menu-first AX trees preserve nested lists and resolve duplicate names by their parent', async (t) => {
+  const { run, state, frames } = liveFixture(t, ({ turn, fast }) =>
+    !fast ? verified : turn === 1 ? 'click_label "Archive"' : 'done "verified"',
+  );
+  state.controls = [
+    '- [0] AXMenuBar',
+    '  - [1] AXMenuBarItem "Archive"',
+    '- [2] AXWindow "Viewer"',
+    '  - [3] AXRow "Personal"',
+    '    - [4] AXCell (Archive)',
+    '  - [5] AXRow "Work"',
+    '    - [6] AXCell',
+    '      - AXStaticText = "Archive"',
+  ].join('\n');
+  const result = await run({ ...taskInput, goal: 'Open Archive under Work' });
+  assert.equal(result.status, 'completed');
+  assert.equal(frames[0].mode, 'ax');
+  assert.doesNotMatch(frames[0].frame.controls, /AXMenu/);
+  assert.deepEqual(state.writes, [{ click: { row: 6 } }]);
+});
+
+test('flat or partial lists require visual disambiguation, even with a matching heading', async (t) => {
+  for (const partial of [true, false]) {
+    const { run, state, frames } = liveFixture(t, ({ turn, fast }) =>
+      !fast ? verified : turn === 1 ? 'click_row 4' : 'done "verified"',
+    );
+    state.controls =
+      '- [0] AXWindow "Viewer"\n  - [1] AXCell (Personal)\n  - [2] AXCell (Archive)\n  - [3] AXCell (Work)\n  - [4] AXCell (Archive)';
+    if (partial) {
+      state.controls = state.controls.replace('  - [2] AXCell (Archive)\n', '');
+      state.axReply = () => ({ tree_markdown: state.controls, truncated: true });
+    }
+    const receipt = await run({ ...taskInput, goal: 'Open Archive under Work' });
+    assert.equal(frames[0].mode, 'vision');
+    assert.ok(frames[0].image);
+    assert.equal(receipt.status, 'completed');
+    assert.deepEqual(state.writes, [{ click: { row: 4 } }]);
+  }
+});
+
+test('only the same named list row can survive a redraw outside its column', async (t) => {
+  for (const scenario of ['outside', 'child', 'renamed', 'inside', 'pixel']) {
+    const child = scenario === 'child' || scenario === 'renamed';
+    const shouldSend = scenario === 'outside' || scenario === 'child';
+    let compared = 0;
+    const { run, state } = liveFixture(t, ({ turn, fast }) => {
+      if (!fast) return verified;
+      if (turn > 1) return state.writes.length ? 'done "selected"' : 'pause "changed"';
+      const bytes = Buffer.from(state.frame.data, 'base64');
+      bytes[bytes.length - 1] ^= 1;
+      state.frame = { ...state.frame, data: bytes.toString('base64') };
+      return scenario === 'pixel' ? 'click 100 140' : 'click_row 1';
+    });
+    appWindows(
+      state,
+      () => [standardWindow],
+      () => [cgWindow(windowId)],
+    );
+    state.controls =
+      '- [0] AXWindow "Viewer"\n  - [1] ' +
+      (child ? 'AXRow\n    - AXCell (Archive)' : 'AXCell (Archive)');
+    const registry = state.registry;
+    state.registry = (name, args) => {
+      if (name !== 'get_window_state' || args.include_accessibility_tree !== undefined)
+        return registry(name, args);
+      const elements = [
+        { role: 'AXWindow', frame: { x: 0, y: 40, w: 800, h: 552 } },
+        { role: child ? 'AXRow' : 'AXCell', frame: { x: 10, y: 90, w: 180, h: 30 } },
+      ].map((item, i) => ({ ...item, element_index: i, element_token: 's1234abcd:' + i }));
+      return {
+        structuredContent: {
+          pid: selected.pid,
+          window_id: windowId,
+          snapshot_id: 's1234abcd',
+          tree_markdown:
+            scenario === 'renamed' ? state.controls.replace('Archive', 'Other') : state.controls,
+          elements,
+        },
+      };
+    };
+    state.sameRegion = ({ before, after, left, right }) => {
+      compared++;
+      assert.notEqual(before, after);
+      assert.equal(left, 0);
+      assert.ok(right >= 92 && right < 384);
+      return { same: scenario !== 'inside' };
+    };
+    const result = await run(taskInput);
+    assert.equal(compared, scenario === 'pixel' || scenario === 'renamed' ? 0 : 1);
+    assert.equal(result.status, shouldSend ? 'completed' : 'paused');
+    assert.deepEqual(state.writes, shouldSend ? [{ click: { row: 1 } }] : []);
+    assert.doesNotMatch(JSON.stringify(result), /base64|AXWindow/);
+  }
+});
+const replan = JSON.stringify({
+  goal_met: false,
+  keep_running: true,
+  next_plan: 'Use an alternative visible control',
+});
+test('AX-only decisions omit pixels and OCR, resolve one current row and review the complete image', async (t) => {
+  const { state, run, frames } = liveFixture(t, ({ turn, fast }) =>
+    !fast ? verified : turn === 1 ? 'click_label "Inbox"' : 'done "Inbox opened"',
+  );
+  state.controls = richTree;
+  const result = await run({ ...taskInput, goal: 'Open Inbox' });
+  assert.equal(result.status, 'completed');
+  assert.deepEqual(state.writes, [{ click: { row: 1 } }]);
+  assert.deepEqual(
+    frames.map((f) => f.mode),
+    ['ax', 'vision', 'review'],
+  );
+  assert.equal(frames[0].image, undefined);
+  assert.equal(frames[0].frame.ocr, undefined);
+  assert.ok(frames[2].image.startsWith('data:image/jpeg;'));
+  assert.equal(result.decisions.ax, 1);
+});
+test('ambiguous AX targets and ungrounded pixel commands switch to vision before any dispatch', async (t) => {
+  for (const first of ['vision', 'click_label "Archive"', 'click 800 200']) {
+    const { state, run, frames } = liveFixture(t, ({ turn, fast }) =>
+      !fast
+        ? verified
+        : turn === 1
+          ? first
+          : turn === 2
+            ? 'click_label "文件传输助手"'
+            : 'done "opened"',
+    );
+    state.controls = richTree + '\n- [4] AXButton "Archive"';
+    const result = await run({ ...taskInput, goal: 'Open Inbox' });
+    assert.equal(result.status, 'completed');
+    assert.deepEqual(
+      frames.map((f) => f.mode),
+      ['ax', 'vision', 'vision', 'review'],
+    );
+    assert.equal(frames[0].frame.seq, frames[1].frame.seq);
+    assert.deepEqual(state.writes, [{ click: { point: [96, 48] } }]);
+  }
+});
+
+function enableCrop(state, { tiny = false, mismatch = false } = {}) {
+  const read = state.ocr;
+  state.ocr = (args) => {
+    const base = read(args);
+    if (!args.region) {
+      if (tiny) base.lines[0].height = 0.02;
+      return base;
+    }
+    assert.equal(args.includeCrop, true);
+    assert.ok(args.image.startsWith('data:image/jpeg;base64,'));
+    const bytes = Buffer.from(args.image.split(',')[1], 'base64');
+    bytes.writeUInt16BE(384, 7);
+    bytes.writeUInt16BE(512, 9);
+    return {
+      ...base,
+      cropWidth: mismatch ? 511 : 512,
+      cropHeight: 384,
+      crop: 'data:image/jpeg;base64,' + bytes.toString('base64'),
+    };
+  };
+}
+
+test('small text automatically requests a crop, whose point maps to the original frame exactly once', async (t) => {
+  const { state, run, frames } = liveFixture(t, ({ mode, turn }) =>
+    mode === 'crop'
+      ? 'click 300 190'
+      : mode === 'review'
+        ? verified
+        : turn === 1
+          ? 'click 400 108'
+          : 'done "verified"',
+  );
+  enableCrop(state, { tiny: true });
+  const result = await run(taskInput);
+  assert.equal(result.status, 'completed', JSON.stringify(result));
+  assert.equal(result.decisions.crop, 1);
+  assert.equal(frames[1].target, '文件传输助手');
+  assert.equal(frames[1].frame.controls, '');
+  assert.equal(frames[1].frame.width, 512);
+  assert.deepEqual(state.writes, [{ click: { point: [106, 45] } }]);
+  assert.equal(state.chooser.length, 1);
+});
+test('a zoom cannot change the operation or authorize input after a crop mismatch', async (t) => {
+  for (const [reply, reason] of [
+    ['press enter', 'invalid_grounding'],
+    ['click 512 100', 'invalid_point'],
+    ['click 12 23', 'invalid_crop'],
+  ]) {
+    const { state, run } = liveFixture(t, ({ mode }) =>
+      mode === 'crop' ? reply : 'locate 1580 798 "arrow"',
+    );
+    enableCrop(state, { mismatch: reason === 'invalid_crop' });
+    const result = await run(taskInput);
+    assert.equal(result.reason, reason, JSON.stringify(result));
+    assert.deepEqual(state.writes, []);
+  }
+});
+test('a missing crop target and an invalid AX row replan from new evidence without blind replay', async (t) => {
+  for (const first of ['locate 1200 100 "small arrow"', 'click_row 999']) {
+    const { run, state, frames } = liveFixture(t, ({ mode, turn }) =>
+      turn === 1
+        ? first
+        : mode === 'crop'
+          ? 'noop'
+          : mode === 'review'
+            ? state.writes.length
+              ? verified
+              : replan
+            : state.writes.length
+              ? 'done "verified"'
+              : 'click_row 0',
+    );
+    enableCrop(state);
+    const result = await run(taskInput);
+    assert.equal(result.status, 'completed', JSON.stringify(result));
+    assert.equal(result.decisions.recoveries, 1);
+    assert.ok(frames.find((f) => f.mode === 'review').frame.seq > 1);
+    assert.deepEqual(state.writes, [{ click: { row: 0 } }]);
+    assert.ok(frames.some((f) => f.history?.includes('Plan: Use an alternative visible control')));
+  }
+});
+test('a changing list permits repeated scrolling and idle waiting triggers slow review', async (t) => {
+  const { run, state } = liveFixture(t, ({ turn, mode }) =>
+    mode === 'review' ? verified : turn <= 3 ? 'scroll 500 300 0 3' : 'wait 50',
+  );
+  const original = state.ocr;
+  state.ocr = (args) => {
+    const response = original(args);
+    response.lines[0].text = 'Contact ' + state.writes.length;
+    return response;
+  };
+  const result = await run(taskInput);
+  assert.equal(result.status, 'completed');
+  assert.equal(result.steps, 6);
+  assert.equal(result.actions, 3);
+  assert.equal(result.decisions.slow, 1);
+});
+
+test('Chat and Goal promote a matching launch with follow-up actions using only the current request', async (t) => {
+  for (const [goalSession, requestText] of [
+    [false, '你帮我打开下Viewer，给文件传输助手发送一句“测试中”'],
+    [true, 'Open Viewer and find Inbox'],
+  ]) {
+    const { state, run, frames, inference } = liveFixture(t, ({ fast }) =>
+      fast ? 'done "verified"' : verified,
+    );
+    inference.requestText = requestText;
+    const result = await run({ action: 'open_app', app: 'Viewer' }, { goalSession });
+    assert.equal(result.status, 'completed', JSON.stringify(result));
+    assert.equal(result.route, 'navigation');
+    assert.equal(frames[0].goal, requestText);
+    assert.equal(state.chooser.length, 1);
+  }
+});
+test('a launch alone, an unrelated request, a question and a read-only observation never start the loop', async (t) => {
+  for (const requestText of [
+    '打开Viewer',
+    '请打开Viewer，不要发送消息',
+    'open Other and click Inbox',
+    '打开Viewer，点击哪里？',
+    '打开Viewer，点击 Inbox',
+  ]) {
+    const { run, inference, state } = liveFixture(t, () =>
+      assert.fail('unexpected model invocation'),
+    );
+    inference.requestText = requestText;
+    const action = requestText.endsWith(' Inbox') ? 'observe' : 'open_app';
+    assert.equal((await run({ action, app: 'Viewer' })).status, 'observed');
+    assert.deepEqual(state.writes, []);
+    await run({ action: 'stop' });
+  }
+});
+
+test('window tasks continue through review after 120,000 reported tokens and retain usage', async (t) => {
+  const { state, run, inference } = liveFixture(t, () =>
+    assert.fail('unexpected model invocation'),
+  );
+  const modes = [];
+  inference.complete = async ({ prompt }) => {
+    const { mode } = JSON.parse(prompt.split('\n\n').at(-1));
+    modes.push(mode);
+    if (mode === 'review') return { text: verified, usage: { inputTokens: 200, outputTokens: 12 } };
+    return { text: 'escalate "verify"', usage: { inputTokens: 119999, outputTokens: 5 } };
+  };
+  const result = await run(taskInput);
+  assert.equal(result.status, 'completed');
+  assert.deepEqual(modes, ['vision', 'review']);
+  assert.deepEqual(result.usage, { tokens: 120216, measured: 2, calls: 2 });
+  assert.deepEqual(state.writes, []);
+});
+
+test('long serialized window evidence reaches the model without truncation', async (t) => {
+  const { state, run, frames } = liveFixture(t, ({ fast }) => (fast ? 'done "checked"' : verified));
+  // JSON escaping can make a bounded OCR result much larger on the wire.
+  const label = '\u0001'.repeat(100) + ' end';
+  state.ocr = () => ({
+    width: 1600,
+    height: 800,
+    cropWidth: 1600,
+    cropHeight: 800,
+    truncated: false,
+    lines: Array.from({ length: 90 }, () => ({
+      text: label,
+      x: 0,
+      y: 0,
+      width: 0.1,
+      height: 0.1,
+      confidence: 0.95,
+    })),
+  });
+  const result = await run(taskInput);
+  assert.equal(result.status, 'completed');
+  assert.ok(JSON.stringify(frames[0].frame).length > 48000);
+  assert.deepEqual(frames[0].frame.ocr, Array(90).fill(label));
+  assert.deepEqual(state.writes, []);
+});
+
+test('a target change during crop reasoning invalidates the original point and requires a fresh decision', async (t) => {
+  const { state, run, frames } = liveFixture(t, ({ turn, mode, state }) => {
+    if (turn === 1) return 'locate 800 300 "small button"';
+    if (mode === 'crop') {
+      state.controls = '- [0] AXButton "New destination"';
+      return 'click 256 192';
+    }
+    return 'pause "different destination"';
+  });
+  enableCrop(state);
+  const result = await run(taskInput);
+  assert.equal(result.reason, 'model_pause');
+  assert.equal(result.lastDispatch, 'unattempted');
+  assert.equal(result.decisions.recoveries, 1);
+  assert.deepEqual(
+    frames.map((f) => f.frame.seq),
+    [1, 1, 2],
+  );
+  assert.deepEqual(state.writes, []);
+});
+
+const observeAX = { action: 'observe', mode: 'ax' };
+
+test('one authorized window reuses its driver, rotates views and releases the baseline on disconnect', async (t) => {
+  const { run, state } = computerFixture(t);
+  withAX(state);
+  state.allowRun = true;
+  state.controls =
+    '- [1] AXButton "Inbox" [actions=[press]]\n- [2] AXMenuBar\n  - [3] AXButton "Menu"';
+  const first = await run(observeAX);
+  assert.equal(first.controls, '- [1] AXButton "Inbox"');
+  assert.deepEqual(first.ax, { change: 'full', revision: 1, partial: false });
+  assert.equal(first.frame, undefined);
+  const next = await run(observeAX);
+  assert.notEqual(next.view, first.view);
+  assert.equal(next.controls, '');
+  assert.equal(next.ax.change, 'no_change');
+  assert.equal((await run({ action: 'click', row: 1, view: first.view })).status, 'stale_view');
+  assert.equal((await run(observeAX, {}, 'other')).status, 'busy');
+  const reset = await run({ ...observeAX, disableDiffing: true });
+  assert.equal(reset.controls, first.controls);
+  assert.equal(reset.ax.change, 'full');
+  assert.deepEqual(state.axReads, [undefined, 's00000001', undefined]);
+  assert.deepEqual(state.bindings, [selected.pid]);
+  assert.equal(state.connections, 1);
+  assert.equal(state.stopped, 0);
+  assert.equal(state.reads, 0);
+  const lost = state.disconnected;
+  lost();
+  assert.equal(state.stopped, 1);
+  assert.equal((await run(observeAX)).status, 'stopped');
+  assert.equal((await run(observeAX, {}, 'other')).ax.change, 'full');
+  lost();
+  assert.equal(state.connections, 2);
+  assert.equal((await run(observeAX, {}, 'other')).ax.change, 'no_change');
+  await run({ action: 'stop' }, {}, 'other');
+  assert.equal(state.stopped, 2);
+});
+
+test('per-action review never carries native AX snapshots into another call', async (t) => {
+  const { run, state } = computerFixture(t);
+  withAX(state);
+  await run(observeAX);
+  const next = await run(observeAX);
+  assert.equal(next.ax.change, 'full');
+  assert.deepEqual(state.axReads, [undefined, undefined]);
+  assert.equal(state.connections, 2);
+  assert.equal(state.stopped, 2);
+  assert.equal((await run({ action: 'click', view: next.view, row: 0 })).status, 'executed');
+  assert.equal(state.prompts.length, 1);
+  assert.equal(state.stopped, 3);
+  assert.equal(state.bindings.length, 3);
+});
+
+test('native AX replacements keep local rows for name resolution without exposing registry tokens', async (t) => {
+  const { run, state } = computerFixture(t);
+  state.allowRun = true;
+  withAX(state);
+  state.controls =
+    '- [1] AXButton "Inbox"\n  - [2] AXTextField [placeholder="Search" actions=[confirm]]';
+  await run(observeAX);
+  state.controls = state.controls.replace('Inbox', 'Archive');
+  state.axReply = ({ since }, snapshot) =>
+    since === 's00000001'
+      ? {
+          since,
+          since_status: 'diff',
+          tree_diff: 'since s00000001\n~ [1] AXButton "Archive"',
+          diff_counts: { added: 0, removed: 0, changed: 1 },
+          elements: [{ element_index: 1, role: 'AXButton', element_token: snapshot + ':1' }],
+        }
+      : since
+        ? { since, since_status: 'no_change', focused_element: '[2] AXTextField', elements: [] }
+        : undefined;
+  const changed = await run(observeAX);
+  assert.equal(changed.ax.change, 'diff');
+  assert.equal(changed.controls, '~ [1] AXButton "Archive"');
+  assert.doesNotMatch(JSON.stringify(changed), /s0000|element_token|Search/);
+  const same = await run(observeAX);
+  assert.equal(same.ax.focused, '[2] AXTextField [placeholder="Search" actions=[confirm]]');
+  assert.equal(same.controls, '');
+  state.axReply = undefined;
+  const written = await run({ action: 'click', name: 'Search', view: same.view });
+  assert.equal(written.status, 'executed');
+  assert.deepEqual(state.writes, [{ click: { row: 2 } }]);
+  assert.equal(state.reads, 1);
+  assert.equal(state.connections, 1);
+});
+
+test('ambiguous AX deltas and revision changes refresh once, partial reads cannot anchor a write', async (t) => {
+  const { run, state } = computerFixture(t);
+  withAX(state);
+  state.allowRun = true;
+  await run(observeAX);
+  for (const change of [
+    {
+      since_status: 'diff',
+      tree_diff: 'header\n+ [1] AXButton "Edit"',
+      diff_counts: { added: 1, removed: 0, changed: 0 },
+      elements: [],
+    },
+    {
+      since_status: 'diff',
+      tree_diff: 'header\n~ [0] button "Other"',
+      diff_counts: { added: 0, removed: 0, changed: 1 },
+      elements: [{ element_index: 0, role: 'button', element_token: 'different:0' }],
+    },
+    { since_status: 'diff', tree_diff: 'invalid' },
+    { since_status: 'no_change' },
+    { since_status: 'unknown_snapshot' },
+  ]) {
+    const before = state.axReads.length;
+    state.controls += '\n- [' + before + '0] AXButton "Inbox"';
+    state.axReply = ({ since }) => (since ? { since, ...change } : undefined);
+    const full = await run(observeAX);
+    assert.equal(full.ax.change, 'full');
+    assert.equal(full.controls, state.controls);
+    assert.equal(state.axReads.length, before + 2);
+    assert.equal(state.axReads.at(-1), undefined);
+  }
+  state.axReply = () => ({ tree_markdown: state.controls, truncated: true });
+  const partial = await run(observeAX);
+  assert.equal(partial.ax.partial, true);
+  assert.equal((await run({ action: 'click', row: 0, view: partial.view })).status, 'stale_view');
+  assert.equal(state.axReads.at(-1), undefined);
+  state.axReply = () => ({ degraded: true });
+  assert.equal((await run(observeAX)).status, 'ax_unavailable');
+  state.axReply = () => ({ window_id: windowId + 1, tree_markdown: state.controls });
+  assert.equal((await run(observeAX)).status, 'target_lost');
+  assert.equal(state.writes.length, 0);
+});
+
+test('window observation modes require image consent, skip OCR for screenshots and reset AX after visual reads', async (t) => {
+  const { run, state } = chatFixture(t);
+  withAX(state);
+  const shot = { action: 'observe', mode: 'screenshot' };
+  for (const input of [
+    { ...observeAX, vision: false },
+    { ...shot, disableDiffing: true },
+    { ...shot, scope: 'desktop' },
+    { ...shot, mode: 'other' },
+  ])
+    assert.equal((await run(input)).status, 'invalid_input');
+  assert.equal((await run(shot)).status, 'image_unavailable');
+  assert.equal(state.chooser.length, 0);
+  let images = 0,
+    calls = 0;
+  const recognize = state.ocr;
+  state.ocr = (args) => {
+    calls++;
+    return recognize(args);
+  };
+  state.access = { attachImage: () => images++ };
+  await run({ ...observeAX, app: 'Viewer' });
+  assert.equal(state.reads, 0);
+  const image = await run(shot);
+  assert.equal(image.controls, undefined);
+  assert.equal(image.vision.aligned, true);
+  assert.equal(images, 1);
+  assert.equal(calls, 0);
+  assert.equal(
+    (await run({ action: 'click', view: image.view, row: 0 })).status,
+    'invalid_control',
+  );
+  assert.equal((await run(observeAX)).ax.change, 'full');
+  const both = await run({ action: 'observe', mode: 'combined' });
+  assert.equal(both.controls, state.controls);
+  assert.equal(both.vision.lines.length, 1);
+  assert.equal(images, 2);
+  assert.equal(calls, 1);
+  assert.equal((await run(observeAX)).ax.change, 'full');
+  assert.deepEqual(state.axReads, [undefined, undefined, undefined]);
+  assert.equal(state.writes.length, 0);
+});
+
+test('a single named field inside a web area can drive multiple decisions without JPEG or OCR until review', async (t) => {
+  let reads = 0;
+  const { run, state, frames } = liveFixture(t, ({ turn, fast, state }) => {
+    if (!fast) return verified;
+    assert.equal(reads, 0);
+    assert.equal(state.reads, turn - 1);
+    return turn === 1 ? 'click_label "Search"' : 'done "selected"';
+  });
+  state.controls = state.nextControls =
+    '- [0] AXWebArea\n  - [1] AXTextField [placeholder="Search" actions=[confirm]]';
+  const ocr = state.ocr;
+  state.ocr = (args) => {
+    reads++;
+    return ocr(args);
+  };
+  const result = await run({ ...taskInput, goal: 'Click Search' });
+  assert.equal(result.status, 'completed', JSON.stringify(result));
+  assert.deepEqual(
+    frames.map((f) => f.mode),
+    ['ax', 'ax', 'review'],
+  );
+  assert.equal(frames[1].frame.ax.change, 'no_change');
+  assert.match(frames[1].frame.controls, /Search/);
+  assert.equal(reads, 1);
+  assert.deepEqual(state.writes, [{ click: { row: 1 } }]);
+  assert.equal(state.stopped, 1);
+});
+
+test('a changed AX revision before dispatch skips the old row and replans on a new image', async (t) => {
+  const { run, state, frames } = liveFixture(t, ({ turn, fast, state }) => {
+    if (!fast) return verified;
+    if (turn === 1) {
+      state.controls = '- [1] AXButton "Other"\n- [2] AXButton "Inbox"';
+      return 'click_row 1';
+    }
+    return turn === 2 ? 'click_row 2' : 'done "checked"';
+  });
+  state.controls = '- [1] AXButton "Inbox"';
+  const result = await run({ ...taskInput, goal: 'Open Inbox' });
+  assert.equal(result.status, 'completed', JSON.stringify(result));
+  assert.equal(frames[0].mode, 'ax');
+  assert.equal(frames[1].mode, 'vision');
+  assert.equal(result.decisions.recoveries, 1);
+  assert.deepEqual(state.writes, [{ click: { row: 2 } }]);
+});
+
+test('AX typing is bound to the focused named field and a focus-only change prevents dispatch', async (t) => {
+  for (const moved of [false, true]) {
+    let focused = 1;
+    const { run, state, frames } = liveFixture(t, ({ turn, fast, state }) => {
+      if (!fast) return verified;
+      if (turn === 1) return 'click_label "Search"';
+      if (turn === 2) {
+        if (moved) focused = 2;
+        state.nextControls = '- [1] AXTextField = "Example" (Search)\n- [2] AXTextField "Other"';
+        return 'type "Example"';
+      }
+      return moved ? 'pause "focus lost"' : 'done "field checked"';
+    });
+    state.sent = true;
+    state.controls = state.nextControls =
+      '- [1] AXTextField (Search) [placeholder="Search" actions=[confirm]]\n- [2] AXTextField "Other"';
+    state.axReply = ({ since }) =>
+      since && !state.controls.includes('Example')
+        ? {
+            since,
+            since_status: 'no_change',
+            focused_element: '[' + focused + '] AXTextField',
+            elements: [],
+          }
+        : undefined;
+    const result = await run({ ...taskInput, goal: 'Enter Example in Search' });
+    assert.equal(result.status, moved ? 'paused' : 'completed', JSON.stringify(result));
+    assert.equal(frames[1].mode, 'ax');
+    assert.match(frames[1].frame.ax.focused, /Search/);
+    assert.equal(frames[2].mode, moved ? 'vision' : 'ax');
+    assert.deepEqual(state.writes, [
+      { click: { row: 1 } },
+      ...(moved ? [] : [{ type: { row: 1, value: 'Example' } }]),
+    ]);
+  }
+});
+
+test('a focus-only click allows one targeted type and never replays an unconfirmed input', async (t) => {
+  for (const retry of ['click', 'type']) {
+    const { state, run } = liveFixture(t, ({ turn }) => {
+      if (turn === 1 || retry === 'click') return 'click_row 44';
+      return 'type "Example"';
+    });
+    searchWindow(state, 'full');
+    state.sent = true;
+    state.nextControls = state.controls;
+    const result = await run({ ...taskInput, goal: 'Search for Example' });
+    assert.equal(result.reason, 'unknown_outcome');
+    assert.deepEqual(state.writes, [
+      { click: { row: 44 } },
+      ...(retry === 'type' ? [{ type: { row: 44, value: 'Example' } }] : []),
+    ]);
+  }
+});
+
+test('a native AX row cannot authorize a differently labelled Live control at the same index', async (t) => {
+  const { run, state } = computerFixture(t);
+  state.allowRun = true;
+  withAX(state);
+  state.controls = '- [1] AXButton "Inbox"';
+  const first = await run(observeAX);
+  state.axReply = ({ since }) => {
+    state.controls = '- [1] AXButton "Other"';
+    return { since, since_status: 'no_change', elements: [] };
+  };
+  const result = await run({ action: 'click', row: 1, view: first.view });
+  assert.equal(result.status, 'stale_view');
+  assert.equal(state.reservations, 0);
+  assert.equal(state.writes.length, 0);
+  state.axReply = undefined;
+  assert.equal((await run(observeAX)).ax.change, 'full');
+  assert.equal(state.axReads.at(-1), undefined);
+});
+
+function redraw(state) {
+  const bytes = Buffer.from(state.frame.data, 'base64');
+  bytes[bytes.length - 1] ^= 1;
+  state.frame = { ...state.frame, data: bytes.toString('base64') };
+}
+
+test('a changing window supplies read-only images for decisions and review, never input', async (t) => {
+  for (const change of ['controls', 'pixels', 'missing']) {
+    const { state, run, frames } = liveFixture(t, ({ fast, turn }) =>
+      !fast ? verified : turn === 1 ? 'click 200 400' : 'done "checked"',
+    );
+    const original = state.ocr;
+    state.ocr = (args) => {
+      if (change === 'pixels') redraw(state);
+      if (change === 'controls') state.controls = '- [1] AXButton "Refresh ' + state.reads + '"';
+      return original(args);
+    };
+    if (change === 'missing') delete state.frame;
+    const result = await run(taskInput);
+    assert.equal(result.status, 'completed', JSON.stringify(result));
+    assert.deepEqual(
+      frames.map((f) => f.mode),
+      ['vision', 'vision', 'review'],
+    );
+    assert.ok(frames.every((f) => f.image && f.frame.readOnly === true));
+    assert.equal(result.decisions.recoveries, 1);
+    assert.equal(result.lastDispatch, 'unattempted');
+    assert.equal(state.reservations, 0);
+    assert.deepEqual(state.writes, []);
+  }
+});
+
+function searchWindow(state, scenario) {
+  appWindows(
+    state,
+    () => [standardWindow],
+    () => [cgWindow(windowId)],
+  );
+  const field =
+    '- [44] AXTextField (Places and items) [id=Box placeholder="Places and items" actions=[press,cancel]]';
+  const root = '- [0] AXWindow "Viewer"\n';
+  const prefix = scenario === 'clipped' ? '- AXStaticText "long"\n'.repeat(450) : '';
+  state.controls = root + prefix + field + '\n- AXStaticText "before"';
+  state.axReply = ({ since }, snapshot) => {
+    if (since && state.writes.length)
+      return {
+        since,
+        since_status: 'no_change',
+        focused_element: '[44] AXTextField',
+        elements: [],
+      };
+    const fresh = state.axReads.length > 1;
+    const element = {
+      element_index: 44,
+      role: 'AXTextField',
+      subrole: 'AXSearchField',
+      enabled: scenario !== 'disabled',
+      frame: { x: fresh && scenario === 'moved' ? 165 : 15, y: 120, w: 230, h: 32 },
+      label: 'Places and items',
+      placeholder: 'Places and items',
+      parent_index: 0,
+      automation_id: fresh && scenario === 'replaced' ? 'Other' : 'Box',
+      actions: ['AXPress', 'AXCancel'],
+    };
+    return {
+      tree_markdown: state.controls,
+      truncated: scenario !== 'clipped' && scenario !== 'full',
+
+      elements: [
+        { element_index: 0, role: 'AXWindow', frame: { x: 0, y: 40, w: 800, h: 552 } },
+        element,
+        { element_index: 46, role: 'AXButton', parent_index: 44, enabled: true, label: 'Search' },
+        ...(scenario === 'duplicate' ? [{ ...element, element_index: 45 }] : []),
+      ].map((e) => ({
+        ...e,
+        element_token: (scenario === 'bad-token' ? 's00000000' : snapshot) + ':' + e.element_index,
+      })),
+    };
+  };
+}
+test('native search roles survive extra attributes, clipping and unrelated AX changes with focused typing', async (t) => {
+  for (const scenario of ['full', 'partial', 'clipped']) {
+    const { state, run, frames } = liveFixture(t, ({ fast, state, turn }) => {
+      if (!fast) return verified;
+      if (turn === 1) {
+        state.controls = state.nextControls = state.controls.replace('before', 'after');
+        return 'click_label "搜索"';
+      }
+      if (turn === 2) return 'type "Example"';
+      return 'done "checked"';
+    });
+    searchWindow(state, scenario);
+    const result = await run({ ...taskInput, goal: '搜索 Example' });
+    assert.equal(result.status, 'completed', scenario + JSON.stringify(result));
+    assert.deepEqual(
+      frames.map((f) => f.mode),
+      ['ax', 'ax', 'ax', 'review'],
+    );
+    assert.ok(frames[0].frame.controls.length <= 8000);
+    assert.equal(!!frames[0].frame.ax.partial, scenario !== 'full');
+    assert.match(frames[1].frame.ax.focused, /^\[44\] AXTextField/);
+    assert.ok(frames[0].frame.ax.targets[0].names.includes('search'));
+    assert.doesNotMatch(JSON.stringify(frames[0]), /s00000001|element_token|identity/);
+    assert.deepEqual(state.writes, [
+      { click: { row: 44 } },
+      { type: { row: 44, value: 'Example' } },
+    ]);
+  }
+});
+
+test('late thumbnail detection rechecks AX focus after restore before dispatching any text', async (t) => {
+  for (const focusLost of [false, true]) {
+    const { state, run, frames } = liveFixture(t, ({ turn }) => {
+      if (turn === 1) return 'click_row 44';
+      if (turn === 2) {
+        // AX still reports a focused editor. Only the Live writer sees the tile.
+        state.liveBounds = { width: 92, height: 111 };
+        return 'type "Example"';
+      }
+      return 'pause "inspected"';
+    });
+    searchWindow(state, 'full');
+    state.sent = true;
+    state.nextControls = state.controls;
+    const surface = state.surface,
+      axReply = state.axReply;
+    state.surface = (method, args) => {
+      if (method === 'restore') delete state.liveBounds;
+      return surface(method, args);
+    };
+    state.axReply = (...args) => {
+      const reply = axReply(...args);
+      if (focusLost && state.raises.length) delete reply.focused_element;
+      return reply;
+    };
+    const result = await run({ ...taskInput, goal: 'Search for Example' });
+    assert.equal(result.reason, 'model_pause', JSON.stringify(result));
+    assert.deepEqual(state.raises, [windowId]);
+    assert.deepEqual(state.writes, [
+      { click: { row: 44 } },
+      ...(focusLost ? [] : [{ type: { row: 44, value: 'Example' } }]),
+    ]);
+    assert.equal(frames[2].mode, focusLost ? 'vision' : 'ax');
+  }
+});
+
+test('a fresh partial AX observation after waiting probes current field focus before typing', async (t) => {
+  const { state, run, frames } = liveFixture(t, ({ turn, mode }) => {
+    if (mode !== 'ax') return 'pause "missing focus"';
+    if (turn === 1) return 'click_row 44';
+    if (turn === 2) return 'wait 50';
+    if (turn === 3) return 'type "Example"';
+    return 'pause "checked"';
+  });
+  searchWindow(state, 'partial');
+  state.sent = true;
+  state.nextControls = state.controls;
+  const result = await run({ ...taskInput, goal: 'Search for Example' });
+  assert.equal(result.reason, 'model_pause');
+  assert.match(frames[2].frame.ax.focused, /^\[44\] AXTextField/);
+  assert.deepEqual(state.writes, [{ click: { row: 44 } }, { type: { row: 44, value: 'Example' } }]);
+});
+
+test('incomplete AX evidence cannot authorize ambiguous, disabled, moved or substituted controls', async (t) => {
+  for (const scenario of ['disabled', 'duplicate', 'bad-token', 'moved', 'replaced']) {
+    const { state, run, frames } = liveFixture(t, ({ mode }) =>
+      mode === 'ax' ? 'click_row 44' : 'pause "check"',
+    );
+    searchWindow(state, scenario);
+    const result = await run({ ...taskInput, goal: 'Search for an item' });
+    assert.equal(result.status, 'paused', scenario + JSON.stringify(result));
+    assert.equal(frames[0].mode, ['moved', 'replaced'].includes(scenario) ? 'ax' : 'vision');
+    assert.equal(frames.at(-1).mode, 'vision');
+    assert.equal(state.reservations, 0);
+    assert.deepEqual(state.writes, []);
+  }
+});
+
+test('a visual click may survive a redraw only over a verified stable OCR target and header', async (t) => {
+  for (const scenario of ['outside', 'inside', 'duplicate', 'low', 'truncated', 'keyboard']) {
+    const { state, run } = liveFixture(t, ({ state, turn, fast }) => {
+      if (!fast) return verified;
+      if (turn > 1) return state.writes.length ? 'done "verified"' : 'pause "changed"';
+      redraw(state);
+      return scenario === 'keyboard' ? 'press Enter' : 'click 400 200';
+    });
+    appWindows(
+      state,
+      () => [standardWindow],
+      () => [cgWindow(windowId)],
+    );
+    const original = state.ocr;
+    state.ocr = (args) => {
+      const reading = original(args);
+      if (scenario === 'duplicate') reading.lines.push({ ...reading.lines[0], x: 0.55 });
+      if (scenario === 'low') reading.lines[0].confidence = 0.2;
+      if (scenario === 'truncated') reading.truncated = true;
+      return reading;
+    };
+    let compared = 0;
+    state.sameRegion = ({ left, right, top, bottom }) => {
+      compared++;
+      assert.ok(left < 48 && right > 144 && right < 384 && top < 24 && bottom > 72 && bottom < 192);
+      return { same: scenario === 'outside' };
+    };
+    const result = await run(taskInput);
+    assert.equal(compared, ['outside', 'inside'].includes(scenario) ? 1 : 0, scenario);
+    assert.equal(result.status, scenario === 'outside' ? 'completed' : 'paused');
+    assert.deepEqual(state.writes, scenario === 'outside' ? [{ click: { point: [96, 48] } }] : []);
   }
 });

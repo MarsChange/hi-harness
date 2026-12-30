@@ -138,3 +138,24 @@ code {
   left: -15px;
   filter: drop-shadow(0 1px 1px #17195645);
 }
+
+.watchRow {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 12px 0;
+  border-bottom: 1px solid var(--line);
+}
+.watchRow > :first-child {
+  flex: 1 1 240px;
+  min-width: 0;
+}
+.watchRow p {
+  margin: 2px 0 0;
+}
+#watchError,
+button[data-action='stop'] {
+  color: var(--danger, #b52e30);
+}

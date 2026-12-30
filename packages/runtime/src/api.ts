@@ -47,6 +47,10 @@ export interface RuntimeHost {
   release(context: RequestContext, profileId: string): Promise<void>;
 }
 
+export type VisualRequest = Parameters<
+  import('@hi-harness/plugin-sdk').VisualInference['complete']
+>[0];
+export type VisualResult = ReturnType<import('@hi-harness/plugin-sdk').VisualInference['complete']>;
 export interface RuntimeProfileConfiguration extends RuntimeProfile {
   /** Set by the built-in desktop Codex assembly for its unqualified connection. */
   desktopDefaultConnection?: boolean;
@@ -117,6 +121,10 @@ export interface RuntimeProfileConfiguration extends RuntimeProfile {
     customModel?: import('@hi-harness/harness-adapter').CustomModel,
   ): Promise<string>;
   nativeInference?: {
+    visual?(
+      model: import('@hi-harness/contracts').RuntimeModelSelection,
+      input: VisualRequest,
+    ): VisualResult;
     check(): Promise<void>;
     complete(
       context: RequestContext,
@@ -198,6 +206,10 @@ export interface RuntimeHostOptions {
   ) => Promise<void>;
 }
 export interface ConfiguredRuntimeHost extends RuntimeHost {
+  visualInference(
+    context: RequestContext,
+    call: import('@hi-harness/contracts').ToolInvocation,
+  ): import('@hi-harness/plugin-sdk').VisualInference | undefined;
   runEventDispatch(
     context: RequestContext,
     input: {
@@ -372,6 +384,12 @@ export interface RuntimeModelTarget {
 }
 
 export interface RuntimeModelRegistry {
+  visual?(
+    context: RequestContext,
+    target: RuntimeModelTarget,
+    model: import('@hi-harness/contracts').RuntimeModelSelection,
+    input: VisualRequest,
+  ): VisualResult;
   list(
     context: RequestContext,
     target: RuntimeModelTarget,
@@ -412,6 +430,14 @@ export interface RuntimeBindingInput {
   >;
 }
 export interface RuntimeBinding {
+  /** Frozen, non-serializable inference authority of an active product run. */
+  visualRun?(runId: string):
+    | {
+        model: import('@hi-harness/contracts').RuntimeModelSelection;
+        signal: AbortSignal;
+        requestText?: string;
+      }
+    | undefined;
   adapter: RuntimeAdapter;
   idle(): boolean;
   resolveToolOrigin(sessionId: string): import('@hi-harness/contracts').ToolOrigin | null;

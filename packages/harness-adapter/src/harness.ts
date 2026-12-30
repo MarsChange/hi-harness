@@ -1217,7 +1217,7 @@ export class Harness {
             const result = await this.driver.run(
               binding.session.nativeId,
               input,
-              this.observer.bind((name, args, callId, beforeExecute) => {
+              this.observer.bind((name, args, callId, beforeExecute, attachImage) => {
                 if (!callId) return Promise.reject(new Error('Native tool call identity required'));
                 const prior = calls.get(callId);
                 const serialized = canonical(args);
@@ -1245,6 +1245,7 @@ export class Harness {
                       options,
                       execution,
                       beforeExecute,
+                      attachImage,
                     );
                     execution?.emit({
                       type: 'tool.completed',
@@ -1344,6 +1345,7 @@ export class Harness {
     options: RunOptions = {},
     execution?: Execution,
     beforeExecute?: () => void,
+    attachImage?: (dataUrl: string) => void,
   ): Promise<Json> {
     const binding = this.binding(sessionId);
     binding.pendingTools++;
@@ -1359,7 +1361,7 @@ export class Harness {
           invokeTool(
             tool,
             input,
-            { sessionId, callId },
+            { sessionId, callId, ...(attachImage ? { attachImage } : {}) },
             this.validators,
             async (hookName, toolName) => {
               if (hookName === 'tool.before') {

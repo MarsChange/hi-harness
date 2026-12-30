@@ -107,6 +107,44 @@ test('Antigravity driver discovers version, models, runs turns with systemPrompt
   await harness.closeSession(session.id);
 });
 
+test('Antigravity MCP returns a separate tool image only to an image-capable session', async (t) => {
+  for (const supported of [true, false]) {
+    const harness = createScriptedHarness({ env: supported ? {} : { MOCK_ACP_NO_IMAGE: '1' } });
+    t.after(() => harness.dispose());
+    let offered;
+    harness.mount({
+      id: 'media',
+      version: '1.0.0',
+      tools: [
+        {
+          name: 'echo_tool',
+          description: 'Read a fixture image',
+          inputSchema: { type: 'object' },
+          execute: async (_, context) => {
+            offered = !!context.attachImage;
+            context.attachImage?.('data:image/jpeg;base64,/9j/AA==');
+            return { observed: true };
+          },
+        },
+      ],
+    });
+    const session = await harness.createConversation();
+    const reply = await harness.run(session.id, 'CALL_MCP');
+    assert.equal(reply.status, 'completed');
+    assert.equal(offered, supported);
+    assert.deepEqual(
+      JSON.parse(reply.text.slice(4)),
+      supported
+        ? {
+            text: '{"observed":true}',
+            image: { type: 'image', mimeType: 'image/jpeg', data: '/9j/AA==' },
+          }
+        : { observed: true },
+    );
+    await harness.closeSession(session.id);
+  }
+});
+
 test('Antigravity accepts edits but still asks about commands, and Full works without native Auto', async (t) => {
   const harness = createScriptedHarness({ env: { MOCK_ACP_NO_AUTO: '1' } });
   t.after(() => harness.dispose());

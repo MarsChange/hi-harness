@@ -67,6 +67,8 @@ export interface RuntimeHarnessOptions extends RuntimeHostOptions {
       model?: string;
       provider?: string;
       reasoningEffort?: string;
+      image?: string;
+      onDelta?(text: string): void;
     },
     onUsage: (usage: TokenUsage) => void,
   ): Promise<RunResult>;

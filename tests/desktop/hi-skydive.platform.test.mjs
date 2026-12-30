@@ -19,7 +19,14 @@ async function deviceHelper(t) {
     'xcrun',
     [
       'swiftc',
-      ...['main.swift', 'Device.swift', 'AgentCursor.swift'].map((name) => join(native, name)),
+      ...[
+        'main.swift',
+        'Device.swift',
+        'AgentCursor.swift',
+        'Vision.swift',
+        'WindowSelection.swift',
+        'Protected.swift',
+      ].map((name) => join(native, name)),
       '-o',
       helper,
     ],
@@ -44,10 +51,58 @@ test(
   },
 );
 
-test('automatic computer use grants access without showing a helper window', mac, async (t) => {
-  const helper = await deviceHelper(t);
-  // Use a disposable window so the probe needs no access to the user's apps.
-  const probe = `
+test(
+  'macOS resolves localized app names and bundle IDs without launching a process',
+  mac,
+  async (t) => {
+    const local = stdio(
+      await deviceHelper(t),
+      [],
+      () => {},
+      () => {},
+    );
+    t.after(() => local.close());
+    const lookup = (app, lookupInstalled = true) =>
+      local.request('resolveApp', {
+        app,
+        inventory: true,
+        activate: false,
+        lookupInstalled,
+      });
+    for (const [bundle, english, zh, traditional] of [
+      ['com.apple.Maps', 'Maps', '地图', '地圖'],
+      ['com.apple.iCal', 'Calendar', '日历', '行事曆'],
+      ['com.apple.mail', 'Mail', '邮件', '郵件'],
+    ]) {
+      const before = await lookup(bundle, false);
+      for (const name of [bundle, english, zh, traditional]) {
+        const result = await lookup(name);
+        assert.equal(result.bundle, bundle, name);
+        assert.deepEqual(result.pids, before.pids, name);
+        assert.equal(result.launched, undefined);
+      }
+      assert.deepEqual((await lookup(bundle, false)).pids, before.pids);
+    }
+    for (const query of [
+      '日历不存在',
+      '/System/Applications/Maps.app',
+      '地圖:',
+      'CFBundleDisplayName',
+    ]) {
+      const result = await lookup(query);
+      assert.equal(result.bundle, undefined);
+      assert.deepEqual(result.pids, []);
+    }
+  },
+);
+
+test(
+  'automatic access suppresses the picker for control and inspection but cannot start a watch',
+  mac,
+  async (t) => {
+    const helper = await deviceHelper(t);
+    // Use a disposable window so the probe needs no access to the user's apps.
+    const probe = `
     import AppKit
     NSApplication.shared.setActivationPolicy(.accessory)
     let target = NSWindow(contentRect: NSRect(x: 1, y: 1, width: 2, height: 2),
@@ -63,7 +118,10 @@ test('automatic computer use grants access without showing a helper window', mac
     try child.run()
     defer { child.terminate() }
     let row: [String: Any] = ["pid": getpid(), "window": target.windowNumber, "name": "Fixture"]
-    let params: [String: Any] = ["agent": true, "automatic": true, "title": "Fixture", "windows": [row]]
+    let mode = CommandLine.arguments[2]
+    var params: [String: Any] = ["automatic": true, "title": "Fixture", "windows": [row]]
+    if mode == "agent" { params["agent"] = true }
+    else { params["readOnly"] = mode; params["durationSeconds"] = 60 }
     let request: [String: Any] = ["id": 1, "method": "start", "params": params]
     try input.fileHandleForWriting.write(contentsOf: JSONSerialization.data(withJSONObject: request) + Data([10]))
     let reply = output.fileHandleForReading.availableData
@@ -74,11 +132,22 @@ test('automatic computer use grants access without showing a helper window', mac
     FileHandle.standardOutput.write(reply)
     print(visible.count)
   `;
-  const { stdout } = await exec('/usr/bin/swift', ['-e', probe, helper], { signal: t.signal });
-  const [reply, visible] = stdout.trim().split('\n');
-  assert.equal(JSON.parse(reply).result.allowRun, true);
-  assert.equal(visible, '0');
-});
+    for (const mode of ['agent', 'inspect', 'watch']) {
+      const { stdout } = await exec('/usr/bin/swift', ['-e', probe, helper, mode], {
+        signal: t.signal,
+      });
+      const [reply, visible] = stdout.trim().split('\n');
+      const { result } = JSON.parse(reply);
+      if (mode === 'watch') assert.equal(result.cancelled, true);
+      else {
+        assert.equal(result.allowRun, mode === 'agent');
+        assert.equal(result.cursor, mode === 'agent');
+        assert.ok(result.window > 0);
+      }
+      assert.equal(visible, '0');
+    }
+  },
+);
 
 async function exercisePage() {
   const { mount } = await import('./ui/index.js');
@@ -95,15 +164,34 @@ async function exercisePage() {
       guidance,
       requests = 0,
       toast = 0,
+      drive = false,
+      shareImages = false,
       showCursor = true,
       autoSelect = false;
+    let watches = [];
     const client = {
       async request(method, path, body) {
         check(method === 'POST' && body.zh === zh, 'locale and method');
         check(
-          ['/authorize', '/state', '/check', '/stop', '/selection', '/cursor'].includes(path),
+          [
+            '/authorize',
+            '/state',
+            '/check',
+            '/stop',
+            '/selection',
+            '/cursor',
+            '/watch',
+            '/drive',
+            '/images',
+          ].includes(path),
           'on-demand routes',
         );
+        if (path === '/watch') {
+          check(body.watchId === 'fixture', 'watch id');
+          watches[0].phase = { pause: 'paused', resume: 'watching', stop: 'stopped' }[body.action];
+        }
+        if (path === '/drive') drive = body.drive;
+        if (path === '/images') shareImages = body.shareImages;
         if (path === '/cursor') showCursor = body.showCursor;
         if (path === '/selection') autoSelect = body.autoSelect;
         if (path === '/authorize') {
@@ -119,6 +207,9 @@ async function exercisePage() {
         return {
           driver,
           phase,
+          watches,
+          drive,
+          shareImages,
           autoSelect,
           showCursor,
           allowRun: phase === 'ready',
@@ -205,6 +296,7 @@ async function exercisePage() {
     check(
       find('code').textContent === 'skydive_computer' &&
         root.textContent.includes(zh ? '自动选窗并操作' : 'Automatically select and control') &&
+        root.textContent.includes(zh ? '复用本轮' : 'reuses this task') &&
         root.textContent.includes(zh ? '允许本次任务操作' : 'Allow for this task') &&
         root.textContent.includes(zh ? '逐次确认' : 'Ask each time') &&
         root.textContent.includes(
@@ -280,6 +372,20 @@ async function exercisePage() {
     find('#stop').click();
     await settle();
     check(find('#stop').hidden && phase === 'idle', 'revoked task access');
+    check(!find('#drive').checked && !find('#images').checked, 'private by default');
+    check(
+      find('#imagesHint').textContent.includes(zh ? '保留图片' : 'retain images'),
+      'retention warning',
+    );
+    find('#drive').click();
+    await settle();
+    check(drive && !shareImages, 'drive only');
+    find('#images').click();
+    await settle();
+    check(shareImages && drive, 'opt into image sharing');
+    find('#images').click();
+    await settle();
+    check(!shareImages && drive, 'revoke image sharing');
     check(!find('#selection').checked, 'manual selection initially');
     find('#selection').click();
     await settle();
@@ -287,6 +393,32 @@ async function exercisePage() {
     find('#selection').click();
     await settle();
     check(!autoSelect, 'return to manual selection');
+    check(find('#watches').textContent.includes(zh ? '暂无观察' : 'No watches'), 'empty');
+    watches = [
+      {
+        watchId: 'fixture',
+        window: '<img src=x>',
+        rule: { text: 'Build failed' },
+        phase: 'watching',
+        expiresAt: Date.now() + 1800000,
+      },
+    ];
+    window.dispatchEvent(new Event('focus'));
+    await settle();
+    check(!find('img') && find('#watches').textContent.includes('Build failed'), 'literal labels');
+    for (const [action, expected] of [
+      ['pause', 'paused'],
+      ['resume', 'watching'],
+      ['stop', 'stopped'],
+    ]) {
+      find('[data-action="' + action + '"]').click();
+      await settle();
+      check(watches[0].phase === expected, action);
+    }
+    check(
+      find('#watches').textContent.includes(zh ? '已停止' : 'Stopped') && find('#stop').hidden,
+      'watch stopped',
+    );
     mounted.unmount();
     check(!root.childElementCount, 'cleanup');
     element.remove();
@@ -340,6 +472,8 @@ test(
     app.setActivationPolicy(.accessory)
     let target = NSWindow(contentRect:NSRect(x:140,y:130,width:380,height:180), styleMask:.borderless,backing:.buffered,defer:false)
     target.ignoresMouseEvents=true
+    // A window opening animation changes its CG bounds mid-drag and correctly dismisses the pointer.
+    target.animationBehavior = .none
     target.orderFrontRegardless()
     func wait(_ seconds:Double) { RunLoop.main.run(until:Date(timeIntervalSinceNow:seconds)) }
     wait(0.12)
@@ -368,5 +502,85 @@ test(
       signal: t.signal,
     });
     await exec(bin, [], { signal: t.signal });
+  },
+);
+
+test(
+  'Mac Vision reads a generated bilingual canvas, isolates the upper crop and rejects invalid input',
+  mac,
+  async (t) => {
+    const dir = await testDirectory('hh-skydive-vision-');
+    const main = join(dir, 'main.swift');
+    const bin = join(dir, 'vision');
+    await writeFile(
+      main,
+      `
+    import AppKit
+    let image = NSBitmapImageRep(bitmapDataPlanes:nil, pixelsWide:1200, pixelsHigh:600,
+      bitsPerSample:8, samplesPerPixel:4, hasAlpha:true, isPlanar:false,
+      colorSpaceName:.deviceRGB, bytesPerRow:0, bitsPerPixel:0)!
+    NSGraphicsContext.saveGraphicsState()
+    NSGraphicsContext.current = NSGraphicsContext(bitmapImageRep:image)
+    NSColor.white.setFill()
+    NSRect(x:0,y:0,width:1200,height:600).fill()
+    let style:[NSAttributedString.Key:Any] = [.font:NSFont.systemFont(ofSize:44),.foregroundColor:NSColor.black]
+    "Build failed".draw(at:NSPoint(x:80,y:420), withAttributes:style)
+    "构建状态".draw(at:NSPoint(x:80,y:90), withAttributes:style)
+    NSGraphicsContext.restoreGraphicsState()
+    let data = image.representation(using:.png,properties:[:])!
+    var input:[String:Any] = ["image":"data:image/png;base64,"+data.base64EncodedString()]
+    let full = WindowVision.analyze(input,grid:false)
+    input["region"] = ["x":0.0,"y":0.0,"width":1.0,"height":0.5]
+    input["includeCrop"] = true
+    let top = WindowVision.analyze(input,grid:false)
+    let bytes = Data(base64Encoded: String((top["crop"] as! String).dropFirst("data:image/jpeg;base64,".count)))!
+    let crop = NSBitmapImageRep(data:bytes)!
+    precondition(crop.pixelsWide==1200 && crop.pixelsHigh==300)
+    let grid = WindowVision.analyze(input,grid:true)
+    input["region"] = ["x":0.8,"y":0.0,"width":1.0,"height":0.5]
+    let invalid = WindowVision.analyze(input,grid:true)
+    let path = WindowVision.analyze(["image":"file:///invalid"],grid:false)
+    func preview(_ x: Int, _ y: Int) -> String {
+      let bitmap = NSBitmapImageRep(bitmapDataPlanes:nil, pixelsWide:300,pixelsHigh:180,
+        bitsPerSample:8,samplesPerPixel:4,hasAlpha:true,isPlanar:false,
+        colorSpaceName:.deviceRGB,bytesPerRow:0,bitsPerPixel:0)!
+      memset(bitmap.bitmapData!, 255, bitmap.bytesPerRow * bitmap.pixelsHigh)
+      memset(bitmap.bitmapData! + bitmap.bytesPerRow * y + x * 4, 0, 3)
+      return "data:image/png;base64," + bitmap.representation(using:.png,properties:[:])!.base64EncodedString()
+    }
+    let baseline = preview(220, 72)
+    func compare(_ changed: String, top: Int = 0, bottom: Int = 180) -> Bool {
+      WindowVision.sameRegion(["before":baseline,"after":changed,"left":0,"right":90,"top":top,"bottom":bottom])
+    }
+    precondition(compare(preview(210, 72)))
+    precondition(!compare(preview(45, 72)))
+    precondition(!compare(preview(210, 10)))
+    precondition(!compare("invalid"))
+    precondition(compare(preview(45, 130), top: 55, bottom: 92))
+    precondition(!compare(preview(45, 72), top: 55, bottom: 92))
+    precondition(!compare(preview(210, 10), top: 55, bottom: 92))
+    precondition(!compare(baseline, top: 92, bottom: 92))
+    precondition(!compare(baseline, top: -1, bottom: 181))
+    FileHandle.standardOutput.write(try JSONSerialization.data(withJSONObject:[full,top,grid,invalid,path]))
+  `,
+    );
+    await exec('xcrun', ['swiftc', main, join(native, 'Vision.swift'), '-o', bin], {
+      signal: t.signal,
+    });
+    const { stdout } = await exec(bin, [], { signal: t.signal });
+    const [full, top, grid, invalid, path] = JSON.parse(stdout);
+    assert.ok(full.lines.some((l) => l.text === 'Build failed' && l.y < 0.5));
+    assert.ok(full.lines.some((l) => l.text === '构建状态' && l.y > 0.5));
+    assert.equal(top.cropHeight, 300);
+    assert.equal(full.crop, undefined);
+    assert.equal(grid.crop, undefined);
+    assert.ok(top.crop.startsWith('data:image/jpeg;base64,/9j/'));
+    assert.deepEqual(
+      top.lines.map((l) => l.text),
+      ['Build failed'],
+    );
+    assert.equal(Buffer.from(grid.grid, 'base64').length, 64 * 36);
+    assert.deepEqual(invalid, { error: 'image' });
+    assert.deepEqual(path, { error: 'image' });
   },
 );

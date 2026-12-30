@@ -1,10 +1,16 @@
+import { LivePreview } from './preview.js';
 import { randomInt, randomUUID } from 'node:crypto';
 import { device } from './device.js';
 import { Broker, readPlayer } from './broker.js';
 import { Driver, previewUri, type Target, type Actor } from './driver.js';
 import { object, positive, stdio, type Fields, type Peer } from './stdio.js';
 
-export function localPeers(path: string, updated: () => void, lost: (reason?: string) => void) {
+export function localPeers(
+  path: string,
+  updated: () => void,
+  lost: (reason?: string) => void,
+  localLost = lost,
+) {
   const driver = new Driver(
     stdio(
       path,
@@ -23,9 +29,10 @@ export function localPeers(path: string, updated: () => void, lost: (reason?: st
     device,
     [],
     (message) => {
-      if (message.method === 'takeover') lost('stopped');
+      if (message.method === 'takeover') localLost('stopped');
+      if (message.method === 'pauseWatch') localLost('paused');
     },
-    lost,
+    localLost,
   );
   return { driver, local };
 }
@@ -52,25 +59,16 @@ export class Session {
   private driver: Driver;
   private local: Peer;
   private target: Target | undefined;
-  private dirty = false;
+  private preview?: LivePreview;
   private busy = false;
   private tickTimer?: NodeJS.Timeout;
   private expiry: NodeJS.Timeout;
-  private renewed = 0;
   private reading: Promise<void> | undefined;
-  private lastRead = 0;
   private lastPlayer = 0;
-  private lastSeen = 0;
-  private seq = 0;
-  private frameAt = 0;
-  private source = '';
-  private image = '';
   private player: Awaited<ReturnType<typeof readPlayer>> | null = null;
   private proposal = '';
   private expiresAt = 0;
-  private generation = 0;
   private gapAt = 0;
-  private unavailableSince = 0;
   constructor(
     path: string,
     private broker: Broker,
@@ -80,7 +78,7 @@ export class Session {
     const peers = factory(
       path,
       () => {
-        this.dirty = true;
+        if (this.preview) this.preview.dirty = true;
       },
       (reason) => this.close(reason === 'stopped' ? '' : 'disconnected'),
     );
@@ -123,11 +121,10 @@ export class Session {
       this.expiry = setTimeout(() => this.close('expired'), 35 * 60000);
       await this.driver.select(target.pid);
       this.check();
-      this.actor(await this.driver.observe(target));
-      await this.driver.subscribe();
+      this.preview = new LivePreview(this.driver, target);
+      await this.preview.start();
       this.check();
       this.phase = 'watching';
-      this.dirty = true;
       this.tickTimer = setInterval(() => void this.tick(), 500);
       await this.tick();
     } catch (e) {
@@ -136,10 +133,7 @@ export class Session {
   }
   private actor(actor: Actor) {
     this.check();
-    this.source = actor.source;
-    this.image = actor.image;
-    this.lastSeen = this.frameAt = this.renewed = Date.now();
-    this.generation++;
+    this.preview!.accept(actor);
   }
   // Resource notifications are latest-value hints, not a per-frame work queue.
   tick() {
@@ -155,35 +149,8 @@ export class Session {
     try {
       this.check();
       const now = Date.now();
-      if (now - this.renewed >= 240000 || now - this.lastSeen >= 10000) {
-        const previous = this.source;
-        this.actor(await this.driver.observe(this.target));
-        if (previous !== this.source) this.seq = 0;
-        this.dirty = true;
-      }
-      if (this.dirty || now - this.lastRead >= 4000) {
-        this.dirty = false;
-        this.lastRead = now;
-        try {
-          const p = await this.driver.preview(this.target);
-          this.check();
-          this.unavailableSince = 0;
-          if (p.sequence < this.seq) throw Error('target');
-          if (p.sequence > this.seq) {
-            this.seq = p.sequence;
-            if (p.age < 10000 && Date.now() - p.age >= this.frameAt) {
-              this.frameAt = this.lastSeen = Date.now() - p.age;
-              this.image = p.image;
-              this.generation++;
-            }
-          }
-        } catch (e) {
-          if (!(e instanceof Error && e.message === 'no_preview')) throw e;
-          this.unavailableSince ||= this.lastRead;
-          if (now - this.unavailableSince >= 4500 || now - this.renewed >= 4500) throw e;
-          this.dirty = true;
-        }
-      }
+      await this.preview!.read();
+      this.check();
       if (this.test && now - this.lastPlayer >= 1000) {
         this.lastPlayer = now;
         const state = await readPlayer(this.local);
@@ -248,7 +215,7 @@ export class Session {
     if (this.phase === 'gap') this.gapAt = Date.now();
     clearInterval(this.tickTimer);
     clearTimeout(this.expiry);
-    this.image = '';
+    delete this.preview;
     this.proposal = '';
     this.player = null;
     this.target = undefined;
@@ -259,18 +226,24 @@ export class Session {
     if (this.open && this.expiresAt && Date.now() >= this.expiresAt) this.close('expired');
     const owner = client.key === this.key;
     const visible = owner && this.phase === 'watching';
-    const age = this.frameAt ? Math.max(0, Date.now() - this.frameAt) : null;
+    const { image, lastSeen, source, generation } = this.preview ?? {
+      image: '',
+      lastSeen: 0,
+      source: '',
+      generation: 0,
+    };
+    const age = lastSeen ? Math.max(0, Date.now() - lastSeen) : null;
     return {
       phase: this.open && !owner ? 'occupied' : this.phase,
       reason: this.reason,
       gapAt: this.gapAt,
       code: owner && this.phase === 'choosing' ? this.code : '',
       name: visible ? (this.target?.name ?? '') : '',
-      source: this.source,
+      source,
       age,
-      lastSeen: this.lastSeen,
-      generation: this.generation,
-      image: visible && client.generation !== this.generation ? this.image : '',
+      lastSeen,
+      generation,
+      image: visible && client.generation !== generation ? image : '',
       player: visible && this.test ? this.player : null,
       proposal:
         visible && this.player?.paused && this.broker.eligible(this.local, this.player.turn)

@@ -1,3 +1,4 @@
+import { visualBody, readVisualResponse } from './visual-response.js';
 import {
   captureModelPrompt,
   captureModelResponse,
@@ -484,24 +485,10 @@ export function createRuntimeModelSettings(options: {
       | undefined,
     signal: AbortSignal,
   ): Promise<Response> {
-    const key = route.row.secretRef
-      ? await secretStore(route.context).read(route.row.secretRef)
-      : null;
-    if (route.row.secretRef && !key)
-      throw new ApplicationError('unavailable', 'Model credential is missing');
+    const key = await modelKey(route.context, route.row);
     const outbound = { ...body, max_output_tokens: route.row.maxOutputTokens };
     observation?.onModelRequest(outbound);
-    signal.throwIfAborted();
-    const response = await fetch(route.row.baseUrl!.replace(/\/+$/, '') + '/responses', {
-      method: 'POST',
-      redirect: 'error',
-      signal,
-      headers: {
-        'content-type': 'application/json',
-        ...(key ? { authorization: 'Bearer ' + key } : {}),
-      },
-      body: JSON.stringify(outbound),
-    });
+    const response = await requestModel(route.row, key, outbound, signal);
     return observation ? observation.onModelResponse(response, 'responses') : response;
   }
   let address: string | undefined;
@@ -672,7 +659,74 @@ export function createRuntimeModelSettings(options: {
     });
     return listening;
   }
+  async function resolveSelection(
+    context: RequestContext,
+    target: import('./api.js').RuntimeModelTarget,
+    selection: RuntimeModelSelection,
+  ) {
+    let value: Saved;
+    let ref: RuntimeModelSelection;
+    let routeId: string;
+    let revision: number;
+    if (selection.accountProviderId) {
+      const source = provider(selection.accountProviderId);
+      const protocol = protocolsFor(source, target.kind)?.find((protocol) =>
+        target.protocols.includes(protocol),
+      );
+      if (!protocol)
+        throw new ApplicationError(
+          'invalid_request',
+          'This Harness does not support the account model',
+        );
+      ref = accountReference(context, source.id, selection.id);
+      value = {
+        principalId: context.principalId,
+        name: selection.id,
+        model: selection.id,
+        accountProviderId: source.id,
+        protocol,
+      };
+      routeId = ref.provider!;
+      revision = 0;
+    } else {
+      const row = await get(context, selection.configurationId!);
+      ref = reference(context, row);
+      value = row.value;
+      routeId = row.id;
+      revision = row.revision;
+    }
+    if (ref.id !== selection.id || ref.provider !== selection.provider)
+      throw new ApplicationError('conflict', 'Model configuration changed; refresh the selection');
+    if (!compatible(target, value))
+      throw new ApplicationError(
+        'invalid_request',
+        'This Harness does not support the model protocol',
+      );
+    const model = await available(context, value, value.protocol);
+    if (model) value = { ...value, name: model.name };
+    return { value, ref, routeId, revision };
+  }
   const registry: RuntimeModelRegistry = {
+    async visual(context, target, selection, input) {
+      input.signal.throwIfAborted();
+      const { value: row } = await resolveSelection(context, target, selection);
+      const body = visualBody(row.protocol, row.model, input, row.maxOutputTokens);
+      const requestId = 'visual-' + randomUUID();
+      // The normal chat proxy can retain prompts. Keep frames out of that path.
+      input.signal.throwIfAborted();
+      const response = row.accountProviderId
+        ? await provider(row.accountProviderId).forward(context, {
+            protocol: row.protocol,
+            model: row.model,
+            conversationId: requestId,
+            runId: requestId,
+            namespace: 'visual-inference',
+            body,
+            signal: input.signal,
+          })
+        : await requestModel(row, await modelKey(context, row), body, input.signal);
+      return readVisualResponse(response, row.protocol, selection, input);
+    },
     async list(context, target) {
       const custom = (await records(context))
         .filter((row) => !row.value.accountProviderId && compatible(target, row.value))
@@ -701,49 +755,7 @@ export function createRuntimeModelSettings(options: {
       return [...custom, ...accounts];
     },
     async resolve(context, target, selection, conversationId, lifetime) {
-      let value: Saved;
-      let ref: RuntimeModelSelection;
-      let routeId: string;
-      let revision: number;
-      if (selection.accountProviderId) {
-        const source = provider(selection.accountProviderId);
-        const protocol = protocolsFor(source, target.kind)?.find((protocol) =>
-          target.protocols.includes(protocol),
-        );
-        if (!protocol)
-          throw new ApplicationError(
-            'invalid_request',
-            'This Harness does not support the account model',
-          );
-        ref = accountReference(context, source.id, selection.id);
-        value = {
-          principalId: context.principalId,
-          name: selection.id,
-          model: selection.id,
-          accountProviderId: source.id,
-          protocol,
-        };
-        routeId = ref.provider!;
-        revision = 0;
-      } else {
-        const row = await get(context, selection.configurationId!);
-        ref = reference(context, row);
-        value = row.value;
-        routeId = row.id;
-        revision = row.revision;
-      }
-      if (ref.id !== selection.id || ref.provider !== selection.provider)
-        throw new ApplicationError(
-          'conflict',
-          'Model configuration changed; refresh the selection',
-        );
-      if (!compatible(target, value))
-        throw new ApplicationError(
-          'invalid_request',
-          'This Harness does not support the model protocol',
-        );
-      const model = await available(context, value, value.protocol);
-      if (model) value = { ...value, name: model.name };
+      const { value, ref, routeId, revision } = await resolveSelection(context, target, selection);
       if (value.accountProviderId) {
         const proxy = await routeBinding(
           context,
@@ -825,10 +837,34 @@ export function createRuntimeModelSettings(options: {
       };
     }
     if (row.accountProviderId) await available(context, row);
+    return { row, key: await modelKey(context, row) };
+  }
+  async function modelKey(context: RequestContext, row: Saved) {
     const key = row.secretRef ? await secretStore(context).read(row.secretRef) : null;
     if (row.secretRef && !key)
       throw new ApplicationError('unavailable', 'model_credential_missing');
-    return { row, key };
+    return key;
+  }
+  function requestModel(
+    row: Saved,
+    key: string | null,
+    body: Record<string, unknown>,
+    signal: AbortSignal,
+  ) {
+    signal.throwIfAborted();
+    const endpoint =
+      row.baseUrl!.replace(/\/+$/, '') +
+      (row.protocol === 'responses' ? '/responses' : '/chat/completions');
+    return fetch(endpoint, {
+      method: 'POST',
+      redirect: 'error',
+      signal,
+      headers: {
+        'content-type': 'application/json',
+        ...(key ? { authorization: 'Bearer ' + key } : {}),
+      },
+      body: JSON.stringify(body),
+    });
   }
 
   return {
@@ -902,21 +938,9 @@ export function createRuntimeModelSettings(options: {
           signal: input.signal,
         });
       } else {
-        const endpoint =
-          row.baseUrl!.replace(/\/$/, '') +
-          (row.protocol === 'responses' ? '/responses' : '/chat/completions');
         input.signal.throwIfAborted();
         captureModelPrompt(body);
-        response = await fetch(endpoint, {
-          method: 'POST',
-          redirect: 'error',
-          signal: input.signal,
-          headers: {
-            'content-type': 'application/json',
-            ...(key ? { authorization: 'Bearer ' + key } : {}),
-          },
-          body: JSON.stringify(body),
-        });
+        response = await requestModel(row, key, body, input.signal);
       }
       if (!response.ok) {
         await response.body?.cancel();

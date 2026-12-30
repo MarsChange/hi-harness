@@ -468,7 +468,7 @@ export class AcpMcpHttpBridge {
   readonly token: string;
   url = '';
   private tools: readonly ToolDeclaration[];
-  private activeInvoke: ToolInvoker | undefined;
+  private activeTurn: { invoke: ToolInvoker; images: boolean } | undefined;
   private callSequence = 0;
   private disposed = false;
   private readonly server: Server;
@@ -556,12 +556,12 @@ export class AcpMcpHttpBridge {
     this.tools = tools;
   }
 
-  activate(invoke: ToolInvoker): void {
-    this.activeInvoke = invoke;
+  activate(invoke: ToolInvoker, images = false): void {
+    this.activeTurn = { invoke, images };
   }
 
   deactivate(): void {
-    this.activeInvoke = undefined;
+    this.activeTurn = undefined;
   }
 
   private async handleRpc(payload: {
@@ -597,8 +597,8 @@ export class AcpMcpHttpBridge {
             content: [{ type: 'text', text: `Tool not available for session: ${String(name)}` }],
           };
         }
-        const invoke = this.activeInvoke;
-        if (!invoke) {
+        const turn = this.activeTurn;
+        if (!turn) {
           return {
             isError: true,
             content: [{ type: 'text', text: 'No active turn for tool invocation' }],
@@ -611,8 +611,27 @@ export class AcpMcpHttpBridge {
             ? meta.progressToken
             : `${prefix}${++this.callSequence}`;
         try {
-          const value = await invoke(name, args, rawCallId);
-          return { content: [{ type: 'text', text: JSON.stringify(value) }] };
+          // Keep media out of the JSON tool result and the activity transcript.
+          // Only the calling turn's MCP response can receive this attachment.
+          let image: { type: 'image'; mimeType: string; data: string } | undefined;
+          const attach = (url: string) => {
+            if (image || typeof url !== 'string' || url.length > 4_194_304)
+              throw new Error('Invalid tool image');
+            const match = /^data:(image\/(?:png|jpeg));base64,([A-Za-z0-9+/]+={0,2})$/.exec(url);
+            if (!match) throw new Error('Invalid tool image');
+            image = { type: 'image', mimeType: match[1]!, data: match[2]! };
+          };
+          const value = await turn.invoke(
+            name,
+            args,
+            rawCallId,
+            undefined,
+            turn.images ? attach : undefined,
+          );
+          if (image && this.activeTurn !== turn) throw new Error('Tool turn ended');
+          return {
+            content: [{ type: 'text', text: JSON.stringify(value) }, ...(image ? [image] : [])],
+          };
         } catch (error) {
           return { isError: true, content: [{ type: 'text', text: toolFailureText(error) }] };
         }
@@ -625,7 +644,7 @@ export class AcpMcpHttpBridge {
   async close(): Promise<void> {
     if (this.disposed) return;
     this.disposed = true;
-    this.activeInvoke = undefined;
+    this.activeTurn = undefined;
     await new Promise<void>((resolve) => {
       this.server.close(() => resolve());
     });
@@ -1782,7 +1801,7 @@ export abstract class AcpSessionDriver implements DriverPort {
       if (diagnostic || this.terminalFailure) session.client.onPromptResult = onPromptResult;
       session.client.onNotification = onNotification;
       session.client.onServerRequest = onServerRequest;
-      session.bridge?.activate(invoke);
+      session.bridge?.activate(invoke, session.capabilities?.promptCapabilities?.image === true);
     };
     const attachReplacement = (message: string) => {
       if (run.cancelled || this.disposed) {

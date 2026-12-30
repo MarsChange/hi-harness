@@ -860,7 +860,10 @@ rl.on('line', async (line) => {
             }),
           }).then((r) => r.json());
 
-          const toolText = callRes.result?.content?.[0]?.text ?? 'missing';
+          const [textBlock, image] = callRes.result?.content ?? [];
+          const toolText = image
+            ? JSON.stringify({ text: textBlock.text, image })
+            : (textBlock?.text ?? 'missing');
           send({
             jsonrpc: '2.0',
             method: 'session/update',

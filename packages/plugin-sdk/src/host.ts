@@ -451,6 +451,28 @@ export function createPluginHost(deps: PluginHostDependencies): PluginHost {
         },
       },
       conversations: {
+        notify(input) {
+          granted('conversation:push');
+          const notify = deps.notify;
+          if (!notify) throw new ApplicationError('unavailable', 'Output is not configured');
+          const { messageKey, text } = input;
+          if (
+            typeof messageKey !== 'string' ||
+            !messageKey.trim() ||
+            messageKey.length > 256 ||
+            typeof text !== 'string' ||
+            !text.trim() ||
+            text.length > 2000
+          )
+            throw new ApplicationError('invalid_request', 'Invalid plugin update');
+          return tracked(entry, () =>
+            notify(caller(entry), {
+              messageKey: 'plugin-' + digest([manifest.id, messageKey]),
+              text,
+              sourceRef: 'plugin:' + manifest.id,
+            }),
+          );
+        },
         push(input) {
           granted('conversation:push');
           if (
@@ -975,11 +997,37 @@ export function createPluginHost(deps: PluginHostDependencies): PluginHost {
             try {
               if (tool.available && !(await tool.available()))
                 throw new ApplicationError('unavailable', 'Plugin tool is not configured');
-              return {
-                callId: call.callId,
-                isError: false,
-                output: json(await tool.handle(freeze(structuredClone(call)))),
-              };
+              let image: string | undefined;
+              const attach =
+                call.acceptsToolImage && call.origin && !context.delegationRef
+                  ? (url: string) => {
+                      if (
+                        image ||
+                        typeof url !== 'string' ||
+                        url.length > 4_194_304 ||
+                        !/^data:image\/(?:png;base64,iVBORw0KGgo|jpeg;base64,\/9j\/)[a-zA-Z0-9+/]+={0,2}$/.test(
+                          url,
+                        )
+                      )
+                        throw new ApplicationError('invalid_request', 'Invalid tool image');
+                      image = url;
+                    }
+                  : undefined;
+              const inference =
+                !selected &&
+                !entry.trial &&
+                !entry.registration.developmentTrial &&
+                !context.delegationRef &&
+                call.origin?.trigger?.kind === 'human' &&
+                !call.origin.freshBackground &&
+                !call.origin.backgroundTask &&
+                call.origin.runId === call.runId
+                  ? deps.visualInference?.(entry.registration.definition.manifest.id, context, call)
+                  : undefined;
+              const output = json(
+                await tool.handle(freeze(structuredClone(call)), attach, inference),
+              );
+              return { callId: call.callId, isError: false, output, ...(image ? { image } : {}) };
             } catch (error) {
               recordEvent(entry.metrics, 'error', 'tool_failed');
               if (!(error instanceof ApplicationError || error instanceof ChannelError))

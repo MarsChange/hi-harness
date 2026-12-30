@@ -1,3 +1,4 @@
+import { visualScope } from './visual-scope.js';
 import { randomUUID } from 'node:crypto';
 import { createLogger } from '@hi-harness/observability';
 import { listReferencePage, listReferenceProjects } from './reference-projects.js';
@@ -103,6 +104,7 @@ export function createRuntimeHost(
   options: RuntimeHostOptions,
   initialProfiles: readonly RuntimeProfileConfiguration[],
 ): ConfiguredRuntimeHost {
+  const visual = visualScope(options.modelRegistry);
   const profiles = new Map<string, RuntimeProfileConfiguration>();
   const owners = new Map<string, string>();
   function registerProfile(profile: RuntimeProfileConfiguration) {
@@ -286,10 +288,20 @@ export function createRuntimeHost(
     const revision = revisions.get(profile.profileId);
     const trusted = structuredClone(context);
     let binding: RuntimeBinding;
-    const invoke: Parameters<typeof createToolExtension>[1] = (invocation) =>
-      profile.boundToolOrigin && options.invokeBoundTool
-        ? options.invokeBoundTool(trusted, invocation, binding.resolveToolOrigin(invocation.runId))
-        : options.tools.invoke(trusted, invocation);
+    const invoke: Parameters<typeof createToolExtension>[1] = (invocation) => {
+      const bound = options.invokeBoundTool;
+      if (!profile.boundToolOrigin || !bound) return options.tools.invoke(trusted, invocation);
+      const origin = binding.resolveToolOrigin(invocation.runId);
+      return visual.invoke(
+        trusted,
+        invocation,
+        origin,
+        binding,
+        profile,
+        modelTarget(profile),
+        () => bound(trusted, invocation, origin),
+      );
+    };
     startup?.signal.throwIfAborted();
     const prepareExtension = async () =>
       nativeSession
@@ -860,6 +872,7 @@ export function createRuntimeHost(
     await Promise.all(cleanup);
   }
   return {
+    visualInference: visual.resolve,
     async runEventDispatch(context, input) {
       const profile = authorized(context, input.profileId);
       const selection = input.model;

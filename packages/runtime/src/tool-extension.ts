@@ -23,6 +23,7 @@ export function createToolExtension(
           name: tool.name,
           input,
           callId: context.callId,
+          ...(context.attachImage ? { acceptsToolImage: true as const } : {}),
           // Native tools have a real session/call identity, never a fabricated hi harness Run.
           runId: context.sessionId,
         });
@@ -43,6 +44,7 @@ export function createToolExtension(
             result: output,
           });
         }
+        if (result.image) context.attachImage?.(result.image);
         return result.output as Json;
       },
     })),

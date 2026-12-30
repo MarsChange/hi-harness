@@ -15,7 +15,7 @@ import { loadInstalledPlugins } from '../../packages/plugin-sdk/dist/index.js';
 const id = 'hi-skydive';
 const noInstall = async () => assert.fail('No dependency installation');
 
-test('the public catalog exposes an opt-in Hi-Skydive page and a direct computer tool without exposing the watch routes', async (t) => {
+test('the public catalog exposes an opt-in Hi-Skydive page and interactive computer, vision and watch tools', async (t) => {
   const service = await runtime(t, noInstall);
   const chat = service.chat();
   const page = async () => (await chat.pluginUi('desktop')).items.find((p) => p.pluginId === id);
@@ -40,9 +40,18 @@ test('the public catalog exposes an opt-in Hi-Skydive page and a direct computer
     );
   const tool = await catalog();
   assert.equal(tool.interactiveOnly, true);
+  assert.equal(tool.inputSchema.properties.open.type, 'boolean');
+  assert.equal(tool.inputSchema.properties.vision.type, 'boolean');
   assert.deepEqual(tool.inputSchema.properties.action.enum, [
     'status',
+    'task',
     'observe',
+    'list_apps',
+    'list_windows',
+    'open_app',
+    'focus_window',
+    'restore_window',
+    'switch_display',
     'click',
     'double_click',
     'right_click',
@@ -73,9 +82,30 @@ test('the public catalog exposes an opt-in Hi-Skydive page and a direct computer
     'batch',
     'stop',
   ]);
+  const tools = (await service.gateway().request('GET', '/v1/runtime-extension')).tools;
+  for (const name of ['skydive_inspect', 'skydive_watch']) {
+    assert.equal(tools.find((t) => t.name === name)?.interactiveOnly, true);
+    assert.equal(
+      (await service.invoke(name, name === 'skydive_watch' ? { action: 'list' } : {})).output
+        .status,
+      'interactive_run_required',
+    );
+  }
+  assert.deepEqual((await request('/state')).watches, []);
+  await assert.rejects(request('/watch', { action: 'start', change: true, durationSeconds: 90 }));
+  await assert.rejects(request('/watch', { action: 'stop', watchId: 'unknown' }));
   assert.equal((await request('/state')).phase, 'idle');
   assert.equal((await request('/state')).autoSelect, false);
   assert.equal((await request('/state')).showCursor, true);
+  for (const [route, key] of [
+    ['/drive', 'drive'],
+    ['/images', 'shareImages'],
+  ]) {
+    assert.equal((await request('/state'))[key], false);
+    await assert.rejects(request(route, { [key]: 'yes' }));
+    assert.equal((await request(route, { [key]: true }))[key], true);
+    assert.equal((await request(route, { [key]: false }))[key], false);
+  }
   await assert.rejects(request('/cursor', { showCursor: 0 }));
   assert.equal((await request('/cursor', { showCursor: false })).showCursor, false);
   await assert.rejects(request('/selection', { autoSelect: 'yes' }));
@@ -140,7 +170,7 @@ test('Hi-Skydive hot-loads from an archive, publishes its page, and offers disco
   const tools = (await service.invoke('plugins_discover', { pluginId: id })).output;
   assert.deepEqual(
     tools.map((t) => t.name),
-    ['skydive_computer'],
+    ['skydive_computer', 'skydive_inspect'],
   );
   const invoke = (action) =>
     service.invoke('plugins_execute', {
@@ -153,4 +183,90 @@ test('Hi-Skydive hot-loads from an archive, publishes its page, and offers disco
   await chat.stopPluginTrial(id);
   assert.deepEqual((await service.invoke('plugins_discover', { pluginId: id })).output, []);
   assert.ok(!(await chat.pluginUi('desktop')).items.some((row) => row.pluginId === id));
+});
+
+test('Runtime records reviewed plugin alerts in unified output with one identity per match', async (t) => {
+  const pluginId = 'watch-receipt-test';
+  let reviews = 0;
+  const service = await runtime(t, noInstall, undefined, {
+    accountModelProviders: [
+      {
+        id: 'fixture',
+        name: 'Fixture',
+        runtimes: {},
+        inferenceProtocol: 'chat-completions',
+        models: async () => [{ id: 'local-review', name: 'Local review', source: 'custom' }],
+        async forward(_, request) {
+          assert.equal(request.namespace, 'output-review');
+          reviews++;
+          return Response.json({
+            choices: [
+              {
+                finish_reason: 'stop',
+                message: {
+                  role: 'assistant',
+                  content: JSON.stringify({
+                    decision: 'inapp',
+                    reason: 'User requested this alert',
+                    category: 'other',
+                  }),
+                },
+              },
+            ],
+          });
+        },
+      },
+    ],
+    plugins: [
+      {
+        definition: {
+          manifest: {
+            id: pluginId,
+            version: '1.0.0',
+            kind: 'extension',
+            contractVersion: 1,
+            implementation: 'experimental',
+            capabilities: ['conversation:push', 'http:register'],
+          },
+          async create(ctx) {
+            ctx.http.register({
+              method: 'POST',
+              path: '/fixture',
+              async handle() {
+                return {
+                  body: await ctx.conversations.notify({
+                    messageKey: 'fixture',
+                    text: 'Build status changed.',
+                  }),
+                };
+              },
+            });
+            return { async stop() {} };
+          },
+        },
+        grants: ['conversation:push', 'http:register'],
+      },
+    ],
+  });
+  const chat = service.chat();
+  await chat.setPluginEnabled(pluginId, true);
+  await service.gateway().request('POST', '/v1/outputs/settings', {
+    reviewModel: { model: 'local-review', accountProviderId: 'fixture' },
+    quietEnabled: false,
+  });
+  const send = () => chat.pluginRequest(pluginId, 'POST', '/fixture', {});
+  const first = await send();
+  assert.ok(first.requestId && first.status);
+  assert.equal((await send()).requestId, first.requestId);
+  let receipt;
+  for (let attempt = 0; attempt < 80; attempt++) {
+    receipt = await service.gateway().request('GET', '/v1/outputs/' + first.requestId);
+    if (receipt.status === 'written') break;
+    await delay(50);
+  }
+  assert.equal(receipt.requestId, first.requestId);
+  assert.equal(receipt.status, 'written', receipt.reason);
+  assert.equal(reviews, 1);
+  assert.equal(receipt.decision, 'inapp');
+  assert.equal(receipt.reviewReason, 'User requested this alert');
 });

@@ -31,6 +31,8 @@ export interface ToolInvocation {
   name: string;
   callId: string;
   input: JsonValue;
+  /** Set by a managed driver with a separate tool-image channel. Never from tool arguments. */
+  acceptsToolImage?: true;
   runId: string;
   /** Resolved by the host, never accepted from model arguments. */
   origin?: ToolOrigin;
@@ -43,6 +45,8 @@ export interface ToolResult {
   callId: string;
   isError: boolean;
   output: JsonValue;
+  /** One transient inline PNG or JPEG. Keep outside output and execution events. */
+  image?: string;
 }
 export interface ToolService {
   list(

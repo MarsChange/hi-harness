@@ -111,7 +111,13 @@
     {
       "module": "@hi-harness/plugin-hi-skydive",
       "export": "default",
-      "grants": ["http:register", "tools:register", "storage:read", "storage:write"],
+      "grants": [
+        "conversation:push",
+        "http:register",
+        "tools:register",
+        "storage:read",
+        "storage:write"
+      ],
       "defaults": {
         "enabled": false
       }

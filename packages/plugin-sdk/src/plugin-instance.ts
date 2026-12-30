@@ -4,7 +4,6 @@ import {
   type PluginView,
   type RequestContext,
   type ToolDefinition,
-  type ToolInvocation,
 } from '@hi-harness/contracts';
 import type {
   PluginHostContext,
@@ -41,7 +40,7 @@ export interface Instance {
   routes: Route[];
   tools: Array<{
     definition: ToolDefinition;
-    handle: (call: ToolInvocation) => Promise<JsonValue>;
+    handle: Parameters<PluginHostContext['tools']['register']>[1];
     available?: () => Promise<boolean>;
   }>;
   outputs: import('@hi-harness/contracts').OutputChannel[];

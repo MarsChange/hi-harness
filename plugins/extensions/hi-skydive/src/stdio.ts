@@ -38,13 +38,14 @@ export function stdio(
 ): Peer {
   // The macOS driver relaunches under its own privacy identity. Its launcher
   // and worker must stop together, including during a blocked MCP request.
-  const group = process.platform === 'darwin' && args[0] === 'mcp';
+  const group = process.platform === 'darwin' && (args[0] === 'mcp' || args[0] === 'surface');
   const child = spawn(file, args, {
     detached: group,
     stdio: ['pipe', 'pipe', 'ignore'],
     env: deviceEnv(),
   });
-  let closed = false,
+  let surfaceAnswered = false,
+    closed = false,
     sequence = 0,
     buffer = '';
   const pending = new Map<
@@ -52,6 +53,7 @@ export function stdio(
     { finish: (value: Fields) => void; fail: (reason: string) => void; progress?: Progress }
   >();
   function terminate(signal: NodeJS.Signals) {
+    if (child.exitCode !== null || child.signalCode !== null) return;
     if (!group || !child.pid) return child.kill(signal);
     try {
       process.kill(-child.pid, signal);
@@ -64,7 +66,10 @@ export function stdio(
     closed = true;
     for (const call of pending.values()) call.fail('disconnected');
     child.stdin.destroy();
-    terminate('SIGTERM');
+    // The one-shot helper exits immediately after writing its answer. Killing
+    // the exiting process group can race macOS teardown and lose a valid reply.
+    if (!surfaceAnswered) terminate('SIGTERM');
+    if (child.exitCode !== null || child.signalCode !== null) return;
     const timer = setTimeout(() => {
       if (child.exitCode === null && child.signalCode === null) terminate('SIGKILL');
     }, 1000);
@@ -77,7 +82,8 @@ export function stdio(
     lost();
   }
   child.on('error', disconnect);
-  child.once('exit', disconnect);
+  // The one-shot surface bridge may exit before Node drains its image pipe.
+  child.once(args[0] === 'surface' ? 'close' : 'exit', disconnect);
   child.stdin.on('error', disconnect);
   child.stdout.on('error', disconnect);
   child.stdout.setEncoding('utf8');
@@ -104,6 +110,7 @@ export function stdio(
         }
         const call = pending.get(positive(message.id));
         if (!call) continue;
+        if (args[0] === 'surface') surfaceAnswered = true;
         if (message.error)
           call.fail(object(message.error).code === -32002 ? 'no_preview' : 'refused');
         else call.finish(object(message.result));

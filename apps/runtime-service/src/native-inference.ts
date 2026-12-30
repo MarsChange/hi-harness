@@ -51,6 +51,43 @@ export function createNativeInference(
     check: async () => {
       await check();
     },
+    async visual(
+      model: import('@hi-harness/contracts').RuntimeModelSelection,
+      input: import('@hi-harness/runtime').VisualRequest,
+    ) {
+      const native = await check();
+      input.signal.throwIfAborted();
+      return withPrivateTempDirectory(async (cwd) => {
+        const harness = createCodexInferenceConnection({
+          ...native,
+          cwd,
+          disableMcpServers: true,
+          config: { ...native.config, 'features.plugins': false, 'agents.enabled': false },
+        });
+        let usage: import('@hi-harness/contracts').ModelTokenUsage | undefined;
+        try {
+          const result = await complete(
+            harness,
+            {
+              ...input,
+              model: model.id,
+              ...(model.provider && { provider: model.provider }),
+              ...(model.reasoningEffort && { reasoningEffort: model.reasoningEffort }),
+            },
+            (value) => {
+              usage = value;
+            },
+          );
+          input.signal.throwIfAborted();
+          if (result.status !== 'completed' || !result.text)
+            throw new ApplicationError('unavailable', 'visual_inference_failed');
+          if (usage) captureTokenUsage(usage, model.id, model.provider);
+          return { text: result.text, ...(usage && { usage }) };
+        } finally {
+          await harness.dispose();
+        }
+      });
+    },
     async complete(context: RequestContext, input: InferenceInput) {
       const native = await check();
       if (!input.model) throw new ApplicationError('unavailable', 'graph_model_not_selected');

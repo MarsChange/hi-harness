@@ -847,6 +847,7 @@ export async function assembleRuntime(
         input: invocation.input,
         runId: origin?.runId ?? invocation.runId,
         ...(origin ? { origin } : {}),
+        ...(origin && invocation.acceptsToolImage ? { acceptsToolImage: true as const } : {}),
         // Only in-process trusted routes set this; the HTTP tool endpoint never forwards it.
         ...(invocation.userTaskAction ? { userTaskAction: true as const } : {}),
         ...(invocation.taskOwner ? { taskOwner: invocation.taskOwner } : {}),

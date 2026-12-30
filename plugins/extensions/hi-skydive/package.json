@@ -6,6 +6,9 @@
   "files": [
     "dist/*.js",
     "dist/*.d.ts",
+    "dist/live/*.js",
+    "dist/live/*.d.ts",
+    "LICENSE.linger",
     "dist/ui"
   ],
   "exports": {

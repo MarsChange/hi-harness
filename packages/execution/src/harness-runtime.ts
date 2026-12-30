@@ -72,6 +72,18 @@ export async function createHarnessRuntime(
   // A session is not registered until its async preparation and native creation finish.
   let pendingSessions = 0;
   const toolOrigins = new Map<string, ToolOrigin>();
+  const visualRuns = new Map<
+    string,
+    {
+      model: import('@hi-harness/contracts').RuntimeModelSelection;
+      controller: AbortController;
+      requestText?: string;
+    }
+  >();
+  function endVisual(runId: string) {
+    visualRuns.get(runId)?.controller.abort();
+    visualRuns.delete(runId);
+  }
   const runs = new Map<
     string,
     {
@@ -455,9 +467,27 @@ export async function createHarnessRuntime(
               ...(input.context.replyToRunId ? { replyToRunId: input.context.replyToRunId } : {}),
             }
           : undefined;
+      const range = input.context.historyUserRange;
+      const historyText =
+        range && input.context.instruction.slice(range.start, range.start + range.length);
       const previousOrigin = toolOrigins.get(input.runtimeSessionId);
       if (origin) toolOrigins.set(input.runtimeSessionId, origin);
+      if (
+        origin?.trigger?.kind === 'human' &&
+        !origin.freshBackground &&
+        !origin.backgroundTask &&
+        input.context.runtime?.model &&
+        !trusted.delegationRef
+      )
+        visualRuns.set(input.runId, {
+          model: structuredClone(input.context.runtime.model),
+          ...(historyText &&
+            historyText.length <= 4096 &&
+            !input.context.turnAttachments?.length && { requestText: historyText }),
+          controller: new AbortController(),
+        });
       const clearOrigin = () => {
+        endVisual(input.runId);
         if (toolOrigins.get(input.runtimeSessionId) === origin)
           toolOrigins.delete(input.runtimeSessionId);
       };
@@ -476,9 +506,6 @@ export async function createHarnessRuntime(
                 ? 'proactive'
                 : 'other';
         const goal = input.context.goalContextSnapshot;
-        const range = input.context.historyUserRange;
-        const historyText =
-          range && input.context.instruction.slice(range.start, range.start + range.length);
         handle = sdk.startRun(input.runtimeSessionId, input.context.instruction, {
           ...(denial ? { userInputDeniedReason: denial } : {}),
           diagnosticActivity,
@@ -503,8 +530,8 @@ export async function createHarnessRuntime(
           ...(preparedInput.kind === 'blocks' ? { inputBlocks: preparedInput.blocks } : {}),
         });
       } catch (error) {
+        clearOrigin();
         if (previousOrigin) toolOrigins.set(input.runtimeSessionId, previousOrigin);
-        else clearOrigin();
         throw error;
       }
       void handle.result.then(clearOrigin, clearOrigin);
@@ -673,7 +700,9 @@ export async function createHarnessRuntime(
       }
     },
     async interrupt(handle) {
-      return sdk.interrupt(native(handle).id);
+      const running = native(handle);
+      endVisual(handle.runId);
+      return sdk.interrupt(running.id);
     },
     async respondUserInput(handle, id, answers) {
       sdk.respondUserInput(native(handle).id, id, answers);
@@ -810,6 +839,16 @@ export async function createHarnessRuntime(
   return {
     adapter,
     idle: () => sessions.size === 0 && pendingSessions === 0,
+    visualRun(runId) {
+      const run = visualRuns.get(runId);
+      return (
+        run && {
+          model: run.model,
+          signal: run.controller.signal,
+          ...(run.requestText && { requestText: run.requestText }),
+        }
+      );
+    },
     resolveToolOrigin(sessionId) {
       const binding =
         sessions.get(sessionId) ??
@@ -818,6 +857,7 @@ export async function createHarnessRuntime(
       return origin ? structuredClone(origin) : null;
     },
     async close() {
+      for (const id of visualRuns.keys()) endVisual(id);
       stopSubagents?.();
       for (const binding of [...sessions.values()]) {
         if (!sdk.getSession(binding.session.runtimeSessionId).outcomeUnknown)

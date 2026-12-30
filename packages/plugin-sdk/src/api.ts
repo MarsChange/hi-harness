@@ -139,6 +139,21 @@ export interface PluginNotifications {
   conversation: import('@hi-harness/contracts').ConversationChange;
   event: Event;
 }
+/** A tool-scoped, tool-free call to the active run's model. No endpoint or credential is exposed. */
+export interface VisualInference {
+  readonly signal: AbortSignal;
+  /** Only the current direct human message, when the host can isolate it. */
+  readonly requestText?: string;
+  complete(input: {
+    prompt: string;
+    /** Omitted on accessibility-only decisions. */
+    image?: string;
+    signal: AbortSignal;
+    /** Provisional deltas. Only the final result authorizes parsing a command. */
+    onDelta?(text: string): void;
+  }): Promise<{ text: string; usage?: import('@hi-harness/contracts').ModelTokenUsage }>;
+}
+
 export interface PluginHostContext {
   hooks: {
     /** Receive committed records only. Errors cannot change the original transaction. */
@@ -169,7 +184,12 @@ export interface PluginHostContext {
   tools: {
     register(
       definition: ToolDefinition,
-      handle: (call: ToolInvocation) => Promise<JsonValue>,
+      /** The optional callback accepts one inline JPEG/PNG for this tool call only. */
+      handle: (
+        call: ToolInvocation,
+        attachImage?: (dataUrl: string) => void,
+        inference?: VisualInference,
+      ) => Promise<JsonValue>,
       available?: () => Promise<boolean>,
     ): void;
   };
@@ -207,6 +227,11 @@ export interface PluginHostContext {
     ): Promise<PluginHttpResponse>;
   };
   conversations: {
+    /** Request a reviewed update to the account's main chat. A receipt is not proof of delivery. */
+    notify?(input: {
+      messageKey: string;
+      text: string;
+    }): Promise<{ status: string; requestId: string }>;
     push(input: { conversationId: string; messageKey: string; text: string }): Promise<MessageView>;
   };
   prompts: {

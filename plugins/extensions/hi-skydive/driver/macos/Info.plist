@@ -12,6 +12,6 @@
   <key>LSMinimumSystemVersion</key><string>14.0</string>
   <key>LSUIElement</key><true/>
   <key>NSScreenCaptureUsageDescription</key>
-  <string>Hi-Skydive previews a window you select and confirm on this Mac.</string>
+  <string>Hi-Skydive captures the selected window or an authorized display on this Mac.</string>
 </dict>
 </plist>

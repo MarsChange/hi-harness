@@ -60,6 +60,19 @@ fn main() -> std::process::ExitCode {
         return ExitCode::from(77);
     }
     match args.as_slice() {
+        ["surface"] => {
+            use platform_macos::ax::bindings::{ax_get_window_id, AXUIElementRef};
+            unsafe extern "C" fn window_id(element: AXUIElementRef) -> u32 {
+                // Swift borrows the live AX window for the duration of this call.
+                unsafe { ax_get_window_id(element) }.unwrap_or_default()
+            }
+            unsafe extern "C" {
+                fn hi_surface(window_id: unsafe extern "C" fn(AXUIElementRef) -> u32);
+            }
+            // The statically linked bridge runs on the main thread under this TCC identity.
+            unsafe { hi_surface(window_id); }
+            ExitCode::SUCCESS
+        }
         ["mcp", "--direct"] => exit_code(live::main(live::Grant::default(), Vec::new())),
         // The host starts this short-lived actor only after local review. Binding
         // a PID removes apps, browser and registry forwarding from the transport.
