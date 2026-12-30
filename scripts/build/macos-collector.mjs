@@ -1,6 +1,7 @@
 import { mkdir, mkdtemp, writeFile, access, cp, rm } from 'node:fs/promises';
+import { existsSync, readdirSync, realpathSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
-import { resolve, join, dirname } from 'node:path';
+import { resolve, join, dirname, basename } from 'node:path';
 import { tmpdir } from 'node:os';
 import { root } from '../dev/workspaces.mjs';
 import { distribution } from '../dev/distribution.mjs';
@@ -41,6 +42,47 @@ const run = (command, args) => {
   if (result.error) throw result.error;
   if (result.status !== 0) throw new Error(`${command} failed: ${result.stderr}`);
 };
+// macOS 27's SwiftUI SDK declares @State as a macro backed by SwiftUIMacros,
+// which ships with Xcode but not with the Command Line Tools. The tools still
+// include the previous SDK, so use it when the active SDK is 27 or newer and the
+// selected toolchain is not providing the macro plugin.
+function swiftSdkArguments() {
+  const sdkPath =
+    process.env.SDKROOT ??
+    spawnSync('xcrun', ['--show-sdk-path'], { encoding: 'utf8' }).stdout?.trim();
+  let sdkMajor;
+  try {
+    sdkMajor = Number(/^MacOSX(\d+)\./.exec(basename(realpathSync(sdkPath)))?.[1]);
+  } catch {
+    // An invalid SDKROOT is reported by swiftc.
+  }
+  if (!(sdkMajor >= 27)) return [];
+  const developerDirectory =
+    process.env.DEVELOPER_DIR ??
+    spawnSync('xcode-select', ['-p'], { encoding: 'utf8' }).stdout?.trim();
+  if (!developerDirectory?.includes('CommandLineTools')) return [];
+  if (existsSync(join(developerDirectory, 'usr/lib/swift/host/plugins/libSwiftUIMacros.dylib')))
+    return [];
+  const sdk = readdirSync(join(developerDirectory, 'SDKs'))
+    .map((name) => ({
+      name,
+      version: /^MacOSX(\d+(?:\.\d+)*)\.sdk$/.exec(name)?.[1]?.split('.').map(Number),
+    }))
+    .filter(({ version }) => version && version[0] < 27)
+    .sort((left, right) => {
+      for (let index = 0; index < Math.max(left.version.length, right.version.length); index++) {
+        const difference = (left.version[index] ?? 0) - (right.version[index] ?? 0);
+        if (difference !== 0) return difference;
+      }
+      return 0;
+    })
+    .at(-1)?.name;
+  if (!sdk)
+    throw new Error(
+      'The selected macOS SDK needs the SwiftUIMacros plugin from Xcode. Install Xcode or use a macOS 26 SDK.',
+    );
+  return ['-sdk', join(developerDirectory, 'SDKs', sdk)];
+}
 // All native bundles use the same icon, including Dock/Finder and system notifications.
 const iconDirectory = await mkdtemp(join(tmpdir(), 'hh-icons-'));
 try {
@@ -153,6 +195,7 @@ typealias DesktopChannelAction = @MainActor (DesktopWindow, String, [String:Any]
   sources.push(editionSource, nativeRegistry, ...nativeChannels.map((item) => item.source));
   for (const file of sources) await access(file);
   const executable = join(contents, 'MacOS/HHCollector');
+  const sdkArguments = swiftSdkArguments();
   const architectures =
     process.env.HH_MACOS_ARCH === 'universal'
       ? ['arm64', 'x86_64']
@@ -162,6 +205,7 @@ typealias DesktopChannelAction = @MainActor (DesktopWindow, String, [String:Any]
     const output = architectures.length === 1 ? executable : join(dirname(nativeRegistry), arch);
     run('xcrun', [
       'swiftc',
+      ...sdkArguments,
       '-target',
       arch + '-apple-macos14.0',
       ...(standalone ? ['-D', 'HH_STANDALONE_CLIENT'] : []),
