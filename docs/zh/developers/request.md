@@ -24,6 +24,12 @@ v1.3.0 支持通过以下接口分别管理 Antigravity 和 Gemini CLI 的 Gemin
 
 旧版本可能在准备超时后结束轮次。这些失败消息会带有 `preparationTimedOut: true`，仍需执行时请手动重发。两种标记都不能作为交付结果不确定时重放请求的依据。
 
+## 登录 WorkBuddy
+
+通过 `GET /v1/harness-installations/workbuddy/status` 检查安装。安装或更新 CLI 时，本机管理员可调用 `POST /v1/harness-installations/workbuddy/install` 或客户端 SDK 的 `installHarness('workbuddy')`。每次安装都会解析 npm 的 `latest` 标签，成功后返回已验证的 CLI 版本。查询状态不会触发更新。服务在正式目录验证新入口后才切换版本，升级失败时保留原入口。另行通过 `POST /v1/harness-installations/workbuddy/configure` 发起登录。使用客户端 SDK 时调用 `startWorkBuddyLogin()`。已有有效登录态时，模型发现成功后返回 `completed`。收到 `started` 时，将返回的 `authorizationUrl` 显示为浏览器链接，轮询 `harnessSetupStatus('workbuddy')`，直到 `actionPending` 变为假。请勿将链接写入日志或持久化存储。调用 `cancelWorkBuddyLogin()` 可以取消正在进行的登录。登录状态只对应当前 CLI 入口。重启后读取状态会检查已有凭据，不会启动交互式登录。若无法验证旁聊保存的原生会话，聊天状态会报告 `runtime_session_validation_unavailable`，服务不会发送本轮提示。
+
+服务启动检测到的 CLI，通过带密码的本机回环 HTTP 连接。Runtime 重启后，主聊和 Goal 聊天从 hi harness 的历史消息重建上下文。只有旁聊（`purpose === 'history'`）会通过 ACP `session/load` 续接已保存的 `nativeSessionId`。驱动在发送消息前确认模型和推理强度。恢复失败时向调用方返回错误。连接中断后驱动不会自动重发消息。
+
 ## 发送聊天图片
 
 桌面端新建旁聊时，第一条消息可以只发图片。没有配文时，Runtime 用第一个附件的文件名作为标题。重试同一次发送时，沿用草稿和消息的 ID，并保留手动设置的标题。
@@ -36,7 +42,13 @@ v1.3.0 支持通过以下接口分别管理 Antigravity 和 Gemini CLI 的 Gemin
 
 桌面、Web 和移动端都用 Markdown 渲染助手回复。正文保留段内换行，支持六级标题、粗体、斜体、删除线、引用、分隔线、嵌套列表、只读任务清单、按列对齐的表格、HTTP(S) 链接、行内代码和代码块。移动端的链接文字保留行内格式，表格行内代码中的转义竖线显示为单个竖线。用户消息保留原始格式符号。客户端不会执行原始 HTML。
 
-在桌面端，点击回复中的 `[周报](weekly.md)` 可在右栏查看文件的当前内容，无需注册为产物。相对路径从原执行的工作目录解析，绝对路径和本机 `file://` 链接也须位于该目录内。Windows 盘符路径支持正斜杠和反斜杠。导入的会话需要宿主核实工作目录后才能预览文件。在主聊、目标会话和旁聊中，打开、定位、下载文件或将文件添加到草稿时，均按原工作目录核验，分叉后也一样。执行详情中的链接按该次执行的目录核验。历史消息也支持预览 `<file:///project/report.md>` 这样的独立链接。预览时会重新检查消息可见性。通过消息、产物或执行记录访问旁聊本地保存的文件时，当前主体与委托必须和原执行一致。打开或定位用户消息中的上传文件时，桌面端按附件 ID 在当前工作区核验文件。离开会话时预览会关闭。HTTP(S) 链接在禁用脚本的隔离预览中打开。遇到需要登录或禁止嵌入的网站，可点**打开原链接**。
+在桌面端，点击回复中的 `[周报](weekly.md)` 可在右栏查看文件的当前内容，无需注册为产物。相对路径从原执行的工作目录解析，预览绝对路径和本机 `file://` 链接也需要原目录的访问权限。Windows 盘符路径支持正斜杠和反斜杠。导入的会话需要宿主核实工作目录后才能预览文件。在主聊、目标会话和旁聊中，打开、定位文件或将文件添加到草稿时，均按原工作目录核验，分叉后也一样。执行详情中的链接按该次执行的目录核验。历史消息也支持预览 `<file:///project/report.md>` 这样的独立链接。预览时会重新检查消息可见性。通过消息、产物或执行记录访问旁聊本地保存的文件时，当前主体与委托必须和原执行一致。打开或定位用户消息中的上传文件时，桌面端按附件 ID 在当前工作区核验文件。网页、文件和图片共用右侧预览栏。切换标签会重新加载内容，可单独关闭标签或选择**关闭所有预览**。拖动分隔线可调宽，双击恢复默认宽度。离开会话时预览会关闭。桌面端在右栏使用独立 WebView 打开 HTTP(S) 链接和网页产物。网站可在临时浏览会话中执行脚本、提交表单，无法调用聊天宿主接口。需要使用常用浏览器的登录态时，可点**打开原链接**。下载型响应不会自动打开。
+
+安装版桌面端可预览 5 MiB 以内的 Markdown、沙箱中的 HTML、UTF-8 文本和代码。SVG 以源码显示。PNG、JPEG、GIF、WebP、WAV 和本地文档预览上限为 20 MiB。PDF 使用 WebView 内置阅读器。PowerPoint（.ppt、.pptx）、Excel（.xls、.xlsx）和 Word（.doc、.docx）使用 macOS 快速查看或 Windows 已注册的预览处理程序。应用不会把本地文件上传给在线预览服务。系统无法预览时，可点击文件名定位原文件。点击文件夹会打开该目录。安装包、压缩包、其他不支持预览的文件和过大的文件会在 Finder 或文件资源管理器中定位。点击安装包不会运行它。
+
+连续打开多个可预览文件时，可以在标签间切换。点击路径栏的文件夹图标可定位文件。Markdown 和 HTML 支持在渲染结果与源码之间切换。
+
+定位原目录外的文件时，请在系统弹窗中核对完整路径。确认只对本次定位有效，不授予读取权限。
 
 用下面的助手回复检查列表编号和任务状态。第一项从 3 开始，嵌套清单分别显示已勾选和未勾选状态。最后一项同时显示编号 4 和未勾选的复选框。点击链接可打开指南，行内代码保留星号和两个连续空格。
 
@@ -104,6 +116,8 @@ const { draft } = await client.previewIdea(idea, crypto.randomUUID(), {}, 'zh-CN
 ```
 
 返回值为 `Goal`。使用 `goalId` 查询目标，编辑时保留 `revision` 以检测版本冲突。`goalSessionId` 标识目标的执行上下文，`homeConversationId` 标识主会话，二者均由服务分配。
+
+桌面活动记录的 **加以关注** 会把选中事件的 `eventId` 和当时的 `decisionBatchId` 一同放入 `eventReference`。主聊完成判断后，即使该事件被标为 `noAction`、临时材料文件已清理，主聊仍可读取这条事件。较长材料的预览保留事件 ID，供 `events_search` 按需回查。
 
 ## 保存手动修改的目标
 
@@ -208,3 +222,23 @@ const { draft } = await client.previewIdea(idea, crypto.randomUUID(), {}, 'zh-CN
 切换会保留会话 ID 和已保存的消息。如果最近的原生会话使用了其他配置或驱动，下一轮会新建原生会话，并附上最近最多 36,000 个字符的聊天记录。记录更长时，Runtime 还会在其数据目录下提供只读快照，最多保留最近 1,000,000 个字符。在其他配置上运行一轮后再切回，也会新建原生会话。
 
 当会话跨越多个 Runtime 时，单个原生会话无法核对完整记录，因此无法使用原生复制和分支操作。
+
+## 管理独立的 Linux Runtime
+
+本机使用时保留默认回环监听。独立部署时，可信私网可设置 `HH_GATEWAY_EXPOSURE=lan`，HTTPS 反向代理后可用 `trusted-proxy`。用 `HH_PUBLIC_URL` 指定完整源地址，并提供至少 32 个字符的随机管理员密钥。详见 [Linux 部署指南](https://github.com/hi-harness/hi-harness/tree/main/deploy/linux-sandbox)。
+
+如需出站代理，在启动 Compose 前设置以下变量。多实例示例同样适用，未配置时默认直连。
+
+```sh
+export HTTP_PROXY=http://proxy.example.com:3128
+export HTTPS_PROXY=http://proxy.example.com:3128
+export NO_PROXY=api.example.com
+```
+
+也支持小写变量，代理地址优先取大写。只设置一个地址时，HTTP 和 HTTPS 共用该地址。也可用 `HH_OUTBOUND_PROXY` 指定默认代理，设为 `off` 或 `none` 可关闭代理。启动脚本合并大小写两份绕过列表，始终让健康检查和登录回调直连回环地址。配置代理后，Runtime 的 fetch 会启用 Node 环境变量代理。修改后请重建容器。工具能读取这些变量，请勿在共享配置中写入凭据。
+
+从 `GET /v1/status` 读取 `codexBrowserAuth` 能力。管理员向 `POST /v1/harness-installations/codex/oauth` 提交 `start`，在浏览器授权后用同一 flowId 和授权码或完整回调地址提交 `complete`，或用 `cancel` 取消。设备会话和 Direct 连接不能管理主机。
+
+显示登录或注销入口前，请检查所选配置的 `browserAuthSupported`。复用宿主登录时，远端不能修改宿主账号或其快照目录中的账号。远端 Codex 历史默认使用当前配置的主目录，可通过 `codexHistoryHome` 单独指定。
+
+复用宿主登录必须显式指定 `codexHome`。只有开启 `reuseLocalCodexLogin: true` 时才能设置 `localCodexAccountKey`。宿主账号与绑定账号不匹配时，连接会被拒绝。

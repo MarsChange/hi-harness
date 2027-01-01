@@ -6,7 +6,13 @@ import { goalEventMaterial } from './event-material.js';
 import { prepareAgentWorkspace, readLocalConfigText, readOptionalTextFile } from '@hi-harness/fs';
 import { createPromptService } from '@hi-harness/prompts';
 import { enabledSkills, type Skill } from '@hi-harness/skills';
-import { ensureMemory, isCurrentAgentDefault, memoryFiles, memoryMaxChars } from './memory.js';
+import {
+  ensureMemory,
+  isCurrentAgentDefault,
+  memoryFiles,
+  memoryMaxChars,
+  readMemory,
+} from './memory.js';
 import { readEnterpriseContext } from './enterprise-context.js';
 import { restoredHistory, restoredHistoryMaxChars, writeTranscript } from './transcript.js';
 import { goalEditNotice } from './goal-edit-notice.js';
@@ -108,6 +114,7 @@ export async function compileConversationContext(
     runs?: readonly ConversationRun[];
     /** Storage revisions in the same order as runs, used to reuse the archived prefix. */
     runRevisions?: readonly number[];
+    residentBackgroundRunIds?: readonly string[];
     /** Messages up to acceptedThroughSeq were already given to the bound native session. */
     binding?: { acceptedThroughSeq: number };
   },
@@ -309,19 +316,18 @@ export async function compileConversationContext(
     ...(agent ? { agentDefinition: structuredClone(agent) } : {}),
   }));
   async function compileTurn() {
+    const events =
+      input.eventBatchText ??
+      (eventBatch && (main ? JSON.stringify(eventBatch) : goalEventMaterial(eventBatch)));
     const [messageContext, history, eventPrompt] = await Promise.all([
       compileMessage(),
       input.continuationOnly ? '' : restoreHistory(),
-      eventBatch
+      events
         ? observeAction('compile.event_material', () =>
             createPromptService().render({
               id: 'conversation.events',
               version: '1.3.0',
-              variables: {
-                events:
-                  input.eventBatchText ??
-                  (main ? JSON.stringify(eventBatch) : goalEventMaterial(eventBatch)),
-              },
+              variables: { events },
             }),
           )
         : undefined,
@@ -806,15 +812,18 @@ export async function compileConversationContext(
     return { goalPrompt, goalContinuation };
   }
   async function restoreHistory() {
-    // Only used when the native session is new; a live session already holds this history.
-    const runs = input.runs ?? [];
+    // Archive the complete snapshot. Only the inline summary can skip work
+    // that already lives in a scheduled turn's retained native session.
+    const recorded = input.runs ?? [];
+    const resident = input.residentBackgroundRunIds;
+    const runs = resident ? recorded.filter((run) => !resident.includes(run.runId)) : recorded;
     const transcript =
-      runs.length && agent
+      recorded.length && agent
         ? await observeAction('restore_transcript', () =>
             writeTranscript(
               agent,
               input.conversation.conversationId,
-              runs,
+              recorded,
               input.runRevisions,
               input.truncatedHistory,
             ),
@@ -889,6 +898,17 @@ async function skillPrompt(skills: Skill[]) {
         .join('\n\n'),
     },
   });
+}
+
+// Use the same profile view as compilation, without creating workspace files.
+export async function isCurrentUserProfile(pack: ContextPack): Promise<boolean> {
+  const saved = pack.contextSnapshot?.['USER.md'];
+  const agent = pack.agentDefinition;
+  if (saved === undefined || !agent) return true;
+  const current = pack.goalContextSnapshot
+    ? await goalUserMemory(agent)
+    : (await readMemory(agent, 'user')).text.slice(0, memoryMaxChars).trim() || '（未填写）';
+  return current === saved;
 }
 
 /** Goal reads user memory but does not create or receive an unfilled template. */

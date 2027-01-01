@@ -157,7 +157,26 @@ export interface VisualInference {
   }): Promise<{ text: string; usage?: import('@hi-harness/contracts').ModelTokenUsage }>;
 }
 
+export interface PluginDeviceClient {
+  /** Active connections for this assistant and plugin. Paired phones without a connection are display-only. */
+  list(options?: { includePaired?: boolean }): Promise<
+    readonly {
+      id: string;
+      name: string;
+      platform: string;
+      connected?: false;
+      online?: boolean;
+    }[]
+  >;
+  invoke(
+    id: string,
+    action: Record<string, JsonValue>,
+    signal?: AbortSignal,
+  ): Promise<Record<string, JsonValue>>;
+}
+
 export interface PluginHostContext {
+  readonly devices?: PluginDeviceClient;
   hooks: {
     /** Receive committed records only. Errors cannot change the original transaction. */
     on<K extends keyof PluginNotifications>(

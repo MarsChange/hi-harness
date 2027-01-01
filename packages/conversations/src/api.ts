@@ -26,6 +26,8 @@ export interface ExternalMessageInput {
   messageKey: string;
   text: string;
   sourceRef: string;
+  /** Host-only. Deliver a managed run's final answer through unified output. */
+  replyFallback?: true;
   transcriptOnly?: true;
   /** Evidence cited by a Main Chat output. Results named here are marked as reported. */
   evidenceRefs?: readonly string[];
@@ -79,6 +81,7 @@ export interface DeliverMessageInput {
   steer?: false;
   trigger?: RunTrigger;
   sourceRef?: string;
+  parentRunId?: string;
   cardResponse?: import('@hi-harness/contracts').CardResponse;
 }
 export type DeliveryReceipt = {
@@ -100,6 +103,14 @@ export interface ConversationModelUpgrade {
   id: string;
   matches(model: RuntimeModelSelection): boolean;
 }
+
+export type ConversationTurnView = TurnView & {
+  /** Isolated fresh background turn executing outside the conversation's main bound session. */
+  isolatedBackground?: true;
+};
+export type ConversationSnapshotView = Omit<ConversationSnapshot, 'turns'> & {
+  turns: ConversationTurnView[];
+};
 
 export interface ConversationService {
   sidechatConversations(
@@ -302,18 +313,18 @@ export interface ConversationService {
       /** Limit out-of-window responses to cards in the returned run details. */
       projectRunCards?: true;
     },
-  ): Promise<ConversationSnapshot>;
+  ): Promise<ConversationSnapshotView>;
   /** Cursor and unfinished turns of one conversation, read without messages or cards. */
   activeTurns(
     context: RequestContext,
     conversationId: string,
-  ): Promise<Pick<ConversationSnapshot, 'cursor' | 'turns'>>;
+  ): Promise<Pick<ConversationSnapshotView, 'cursor' | 'turns'>>;
   /** Session controls need metadata and unfinished turns. Preparing an idle session also needs its messages. */
   runtimeState(
     context: RequestContext,
     conversationId?: string,
     options?: { messageLimitIfIdle?: number },
-  ): Promise<Pick<ConversationSnapshot, 'conversations' | 'turns' | 'messages'>>;
+  ): Promise<Pick<ConversationSnapshotView, 'conversations' | 'turns' | 'messages'>>;
   decisionState(
     context: RequestContext,
     mainConversationId: string,

@@ -67,6 +67,10 @@ For example, create a reader with `createHarness('claude-code', { cwd, historyOn
 
 DSH can receive a file as an ACP resource link. For a PNG added or dropped into the composer, HH sends inline image data when the route advertises image input. Otherwise DSH can use its native image reader on the validated attachment in the workspace.
 
+## Host tool activity in ACP sessions
+
+Antigravity, Gemini CLI and Qwen Code reset the current turn’s idle timer when a host MCP tool starts executing and when it finishes. This works even if the CLI sends no ACP tool updates. A rejected call or a cached reply does not reset the timer. A tool that makes no further progress for the full idle interval can still time out. Cancellation keeps its own deadline.
+
 ## Antigravity subagent activity
 
 For Main and Goal sessions in a workspace provisioned by the Runtime, the host passes an explicit `cwd` and `managedWorkspace: true`. Antigravity creates a temporary plugin under `.agents/plugins` and removes it when the last client closes. It leaves existing project and global hooks in place. Side chats and user-selected directories do not enable the observer.
@@ -82,6 +86,8 @@ A matching `turn/completed` settles the turn with its final reply. Outside wake 
 Claude Code can exit before the adapter reads its final reply. A complete result settles the turn as soon as the adapter reads it. If standard output ends without a result after dispatch, the outcome is `unknown` with `runtime_connection_lost`, even if standard error stays open. If standard output stays open and no result arrives, the idle timeout still applies (three minutes by default). You can also cancel the turn.
 
 A lost connection can leave the caller uncertain whether a tool produced a side effect. Preserve the session and run identity. Use the driver’s reconciliation capability if available. Repeating an instruction that may already have succeeded could perform it twice.
+
+For Gemini CLI and Antigravity, a session that disconnects between turns rejects the next prompt before dispatch. You can close that session. If the connection drops after dispatch and the reply is lost, the run stays `unknown` and the adapter blocks another turn.
 
 ## Read subscription limits
 

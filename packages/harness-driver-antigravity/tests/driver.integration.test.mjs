@@ -43,6 +43,15 @@ function createScriptedHarness(overrides = {}) {
   });
 }
 
+test('signed-out ACP discovery returns an empty catalog without caching an error', async () => {
+  const harness = createScriptedHarness({ commandArgs: [fixture, 'acp', '--signed-out'] });
+  try {
+    assert.deepEqual(await harness.listModels(), []);
+  } finally {
+    await harness.dispose();
+  }
+});
+
 async function waitForEvent(handle, predicate) {
   for await (const event of handle.events()) {
     if (predicate(event)) return event;
@@ -1351,10 +1360,7 @@ test('Antigravity discards a session when an unconfirmed model cannot be selecte
   assert.match((await harness.run(next.id, 'Hello')).text, /model=available/);
 });
 
-test('Antigravity never replays after a host MCP invocation without ACP tool updates', async (t) => {
-  const harness = createScriptedHarness({ env: { MOCK_MODEL_FAULT: 'mcp' } });
-  t.after(() => harness.dispose());
-  let calls = 0;
+function mountEchoTool(harness, execute) {
   harness.mount({
     id: 'echo',
     version: '1.0.0',
@@ -1363,10 +1369,64 @@ test('Antigravity never replays after a host MCP invocation without ACP tool upd
         name: 'echo_tool',
         description: 'Echo',
         inputSchema: { type: 'object' },
-        execute: async () => ++calls,
+        execute,
       },
     ],
   });
+}
+
+test(
+  'host MCP progress keeps only its own silent ACP turn alive',
+  { timeout: 10000 },
+  async (t) => {
+    const active = createScriptedHarness();
+    const idle = createScriptedHarness();
+    t.after(() => Promise.all([active.dispose(), idle.dispose()]));
+    mountEchoTool(active, async () => {
+      t.mock.timers.tick(120_000);
+      return 'done';
+    });
+    const first = await active.createConversation();
+    const second = await idle.createConversation();
+    assert.equal(first.nativeId, second.nativeId);
+    t.mock.timers.enable({ apis: ['setTimeout'] });
+    const waiting = idle.startRun(second.id, 'STUCK_CANCEL');
+    const working = active.startRun(first.id, 'CALL_MCP');
+    await Promise.all([waiting.accepted, working.accepted]);
+    // Each gap is shorter than the default idle deadline. The peer sends no ACP tool updates.
+    t.mock.timers.tick(120_000);
+    await waitForEvent(working, (event) => event.type === 'tool.completed');
+    await new Promise(setImmediate);
+    t.mock.timers.tick(120_000);
+    const result = await working.result;
+    assert.equal(result.status, 'completed');
+    assert.equal(result.text, 'MCP="done"');
+    assert.equal((await waiting.result).failureReason, 'runtime_timeout');
+  },
+);
+
+test('a denied MCP request does not extend a silent turn', { timeout: 10000 }, async (t) => {
+  const harness = createScriptedHarness();
+  t.after(() => harness.dispose());
+  let calls = 0;
+  mountEchoTool(harness, async () => ++calls);
+  const session = await harness.createConversation();
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const run = harness.startRun(session.id, 'CALL_MCP', { authorizeTool: async () => 'deny' });
+  await run.accepted;
+  t.mock.timers.tick(120_000);
+  await waitForEvent(run, (event) => event.type === 'tool.completed' && event.failed);
+  await new Promise(setImmediate);
+  t.mock.timers.tick(120_000);
+  assert.equal((await run.result).failureReason, 'runtime_timeout');
+  assert.equal(calls, 0);
+});
+
+test('Antigravity never replays after a host MCP invocation without ACP tool updates', async (t) => {
+  const harness = createScriptedHarness({ env: { MOCK_MODEL_FAULT: 'mcp' } });
+  t.after(() => harness.dispose());
+  let calls = 0;
+  mountEchoTool(harness, async () => ++calls);
   const session = await harness.createConversation();
   const result = await harness.run(session.id, 'CALL_MCP');
   assert.equal(result.status, 'failed');
@@ -1474,6 +1534,33 @@ for (const [target, reported, config, expected] of [
       assert.equal((await harness.run(session.id, 'Next')).status, 'completed');
   });
 }
+
+test('Antigravity rejects a disconnect during the before hook without leaving a pending run', async (t) => {
+  let client;
+  class DisconnectableDriver extends AntigravityDriver {
+    async launchClient(options) {
+      const started = await super.launchClient(options);
+      client = started.client;
+      return started;
+    }
+  }
+  const driver = new DisconnectableDriver({
+    cwd: process.cwd(),
+    command: process.execPath,
+    commandArgs: [fixture, 'acp'],
+  });
+  const harness = new Harness(driver);
+  t.after(() => harness.dispose());
+  harness.mount({
+    id: 'disconnect',
+    version: '1',
+    hooks: { 'run.before': () => client.stop() },
+  });
+  const session = await harness.createConversation();
+  await assert.rejects(harness.run(session.id, 'unsent'), /runtime_connection_lost/);
+  assert.equal(harness.getSession(session.id).outcomeUnknown, false);
+  await harness.closeSession(session.id);
+});
 
 test('A late stale-model rejection cannot retire a worker running another prompt', async (t) => {
   const gate = Promise.withResolvers();

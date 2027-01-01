@@ -232,6 +232,8 @@ function matchesConversationRowPredicate(
         obj['transcriptOnly'] === true
       )
         return false;
+      if (query.eventDecision && obj['role'] === 'assistant' && obj['displayText'] === '')
+        return false;
       if (query.eventDecision || query.outputReview) {
         const sourceRef = typeof obj['sourceRef'] === 'string' ? obj['sourceRef'] : '';
         const allowed =
@@ -309,7 +311,11 @@ function matchesConversationRowPredicate(
           (obj['background'] !== null && obj['background'] !== undefined) ||
           obj['outcomeUnconfirmed'] === true ||
           isUnfinished;
-        if (!isExceptional && !(state === 'cancelled' && extras.isAfterHistoryExceptionsId)) {
+        const stoppedBeforeDispatch = obj['cancelRequested'] === true && obj['requestRef'] == null;
+        if (
+          !isExceptional &&
+          !(state === 'cancelled' && (stoppedBeforeDispatch || extras.isAfterHistoryExceptionsId))
+        ) {
           return false;
         }
       }

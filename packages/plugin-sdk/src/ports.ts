@@ -18,6 +18,11 @@ export interface PluginHostDependencies {
     context: RequestContext,
     call: import('@hi-harness/contracts').ToolInvocation,
   ): import('./api.js').VisualInference | undefined;
+  devices?(
+    context: RequestContext,
+    adapter: string,
+    lifetime: AbortSignal,
+  ): import('./api.js').PluginDeviceClient;
   validateActivation?(manifest: import('@hi-harness/contracts').PluginManifest): void;
   /** Trusted installation authority on the Runtime machine. The host chooses the target. */
   packages?: {

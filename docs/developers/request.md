@@ -24,6 +24,12 @@ When a sidechat times out preparing a user message before dispatch, the Runtime 
 
 Earlier versions could close a turn before dispatch. Only those failed inputs show `preparationTimedOut: true` on the message. They require manual resubmission if still needed. Neither flag authorizes replay when delivery is uncertain.
 
+## Sign in to WorkBuddy
+
+Check `GET /v1/harness-installations/workbuddy/status`. To install or update the CLI, a local administrator can call `POST /v1/harness-installations/workbuddy/install` or `installHarness('workbuddy')` in the Client SDK. Each install resolves the npm `latest` tag and returns the verified CLI version. Status checks never trigger updates. The service verifies the installed entry in its final location before activating it. A failed update leaves the previous entry selected. Start Chinese site sign-in separately with `POST /v1/harness-installations/workbuddy/configure`. The Client SDK exposes `startWorkBuddyLogin()`. An existing login returns `completed` after model discovery. For `started`, show the returned `authorizationUrl` as a browser link and poll `harnessSetupStatus('workbuddy')` until `actionPending` clears. Keep the URL out of logs and persistent storage. Use `cancelWorkBuddyLogin()` to stop the pending login. Setup status belongs to the current CLI entry. Reading status after a restart checks existing credentials without opening a login page. If the saved native session for a sidechat cannot be verified, the chat reports `runtime_session_validation_unavailable` and the service withholds the prompt.
+
+The service starts the detected CLI on password-protected loopback HTTP. After a Runtime restart, Main and Goal chats rebuild context from hi harness history. Only sidechats (`purpose === 'history'`) resume a saved `nativeSessionId` via ACP `session/load`. The driver checks model and reasoning updates before sending a prompt. A failed load propagates to the caller. The driver never resends a prompt after losing the connection.
+
 ## Send images with a chat message
 
 The first message in a new desktop sidechat can contain just an image. With no caption, the Runtime uses the first attachment’s filename for the title. Retrying the same submission reuses both the draft and message IDs and preserves a title you set manually.
@@ -51,7 +57,13 @@ For example, send this as the assistant reply to check numbering and task states
 
 ## Read a local image in an assistant reply
 
-On desktop, select a file link such as `[Report](weekly.md)` in a reply to preview the current file in the side panel. Relative paths start in the working directory of the original run. Absolute paths and local `file://` links must also stay within that directory. Windows drive paths accept both forward slashes and backslashes. No artifact registration is needed. For imported conversations, the host must verify the working directory before it can preview a file. In Main, Goals and sidechats, opening a file, revealing it, downloading it or adding it to a draft uses the original working directory, even after a fork. Links in run details use that run’s directory. History previews also support standalone links such as `<file:///project/report.md>`. They recheck whether the reply is visible. For locally saved sidechat files, access through a message, artifact or run requires the same principal and delegation as the original run. For an uploaded file in a user message, the desktop checks the attachment ID within the current workspace when you open it or show it in its folder. Leaving the conversation closes the preview. HTTP(S) links open in a sandboxed preview with scripts disabled. Choose **Open original link** for sites that require sign-in or block embedding.
+On desktop, select a file link such as `[Report](weekly.md)` in a reply to preview the current file in the side panel. Relative paths start in the working directory of the original run. Inline previews of absolute paths and local `file://` links also require access to the original directory. Windows drive paths accept both forward slashes and backslashes. No artifact registration is needed. For imported conversations, the host must verify the working directory before it can preview a file. In Main, Goals and sidechats, opening a file, revealing it or adding it to a draft uses the original working directory, even after a fork. Links in run details use that run’s directory. History previews also support standalone links such as `<file:///project/report.md>`. They recheck whether the reply is visible. For locally saved sidechat files, access through a message, artifact or run requires the same principal and delegation as the original run. For an uploaded file in a user message, the desktop checks the attachment ID within the current workspace when you open it or show it in its folder. Web pages, files and images share the right pane. Switch tabs to reload a preview, close individual tabs or choose **Close all previews**. Drag the divider to resize the pane or double-click to reset it. Leaving the conversation closes the preview. On desktop, HTTP(S) links and website outputs open in a separate WebView in the side panel. Sites can run scripts and submit forms in a temporary browsing session without access to the chat bridge. Choose **Open original link** to use your usual browser session. Download responses do not open automatically.
+
+The installed desktop app previews Markdown, HTML in a sandbox, UTF-8 text and source code up to 5 MiB. SVG opens as source. PNG, JPEG, GIF, WebP, WAV and local document previews allow up to 20 MiB. PDF uses the WebView viewer. PowerPoint (.ppt, .pptx), Excel (.xls, .xlsx) and Word (.doc, .docx) use Quick Look on macOS or a registered Windows preview handler. The app does not upload local files to a viewer service. If a viewer is unavailable, select the filename to locate the original. Selecting a folder opens it. Installers, archives, other unsupported files and oversized files are shown in Finder or File Explorer. Selecting an installer never runs it.
+
+Open another supported file to keep both in tabs. Select the folder icon in the path bar to locate the file. Markdown and HTML previews can switch between the rendered page and its source.
+
+For a path outside the original folder, confirm the full path in the native dialog to show it once. This grants no read access.
 
 An assistant can place `![Diagram](<architecture diagram.png>)` between two paragraphs. The Runtime stores the original Markdown. Mobile and Web receive a reference such as `/v1/chat/conversations/c1/messages/m1/inline-images/0`. An inline illustration does not create an attachment or an artifact.
 
@@ -104,6 +116,8 @@ The client SDK’s `followGoal` sends `POST /v1/goals`. Send the user’s goal d
 ```
 
 The response is a `Goal`. Retain its `goalId` for goal queries and its `revision` for guarded edits. `goalSessionId` identifies the goal’s execution context; `homeConversationId` identifies the home conversation. Let the service assign both.
+
+For **Follow this** in desktop Activity, keep the selected event’s `eventId` and `decisionBatchId` together in `eventReference`. After a successful Main Chat dispatch, Main can use the selected event even when the route was `noAction` and the temporary dispatch file has been removed. Oversized previews retain the event ID for `events_search`.
 
 ## Save a manual goal edit
 
@@ -208,3 +222,23 @@ For an idle sidechat, choose a profile from `ChatSnapshot.sidechatRuntimeIds` an
 The thread and its saved messages stay together. When the latest native session belongs to another profile or driver, the next turn starts a fresh session with up to 36,000 characters of recent saved chat. For longer histories, the Runtime also supplies a read-only snapshot under its data directory, limited to the latest 1,000,000 characters. Returning to a previously used profile after a turn elsewhere starts another fresh session.
 
 Native copy and fork actions are unavailable when the saved thread spans multiple Runtimes. A single native session cannot verify the full timeline.
+
+## Manage a standalone Linux Runtime
+
+Keep the default loopback listener for local use. A standalone service can opt into `HH_GATEWAY_EXPOSURE=lan` on a trusted private network or `trusted-proxy` behind HTTPS. Set the exact external origin in `HH_PUBLIC_URL` and supply a random administrator token of at least 32 characters. See the [Linux deployment guide](https://github.com/hi-harness/hi-harness/tree/main/deploy/linux-sandbox).
+
+For outbound traffic, set these variables before starting Compose (also supported by the multi-box example). Leave them unset for direct connections.
+
+```sh
+export HTTP_PROXY=http://proxy.example.com:3128
+export HTTPS_PROXY=http://proxy.example.com:3128
+export NO_PROXY=api.example.com
+```
+
+The sandbox accepts lowercase names too. Uppercase proxy URLs take precedence. A single URL covers both protocols. Alternatively set `HH_OUTBOUND_PROXY` as a fallback, or set it to `off` or `none` to disable proxies. The entrypoint merges both bypass lists and always excludes loopback addresses for health checks and sign-in callbacks. It enables Node's environment proxy support for Runtime fetch when configured. Restart by recreating the container after changes. Tools can read these variables, so keep credentials out of shared configuration.
+
+Read the `codexBrowserAuth` capability from `GET /v1/status`. Administrators use `POST /v1/harness-installations/codex/oauth` to start browser authorization, then complete it with the same flowId and a code or full callback URL, or cancel the flow. Device sessions and Direct access cannot administer the host.
+
+Check the selected profile’s `browserAuthSupported` before offering sign-in or logout. Profiles that reuse the host login protect both the source and snapshot homes from remote account changes. Remote Codex history defaults to the profile home unless `codexHistoryHome` is configured.
+
+Host login reuse requires an explicit `codexHome`. Set `localCodexAccountKey` only with `reuseLocalCodexLogin: true`. A mismatched bound account blocks the connection.

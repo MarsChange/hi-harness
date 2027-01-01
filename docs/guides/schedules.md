@@ -1,6 +1,6 @@
 # Schedule a check-in
 
-Ask the assistant to return to a particular goal at a particular time. Use the goal conversation so the check-in has the right destination.
+Ask the assistant to return to a particular goal at a particular time. A check-in created in a goal conversation goes there by default. You can schedule new check-ins for active or paused goals only.
 
 ## Describe the work and the time
 
@@ -25,6 +25,10 @@ Built-in titles and instructions follow the app display language. For example, *
 _The example is a single check-in. Confirm the next run and timezone before relying on it._
 
 ## Check the outcome
+
+Opening a different goal does not move a queued check-in. Before starting, the assistant checks the original goal’s rules and open tasks again. For example, if you change a threshold from 82% to 75%, a check-in that asks for the current threshold gets the updated rule. If you wrote “use 82% for this check” in the schedule, those words stay in the instructions.
+
+A paused goal waits for you to resume it. A completed or canceled goal skips the pending check. After a restart, the service refreshes a check it had prepared but had yet to submit. If submission may already have happened, it checks the original run to avoid repeating the work.
 
 If you move a recurring check-in you created from a goal to Main, a delivery already in progress still retries at the original goal. If the goal ends and that delivery is canceled, future check-ins continue in Main.
 
