@@ -63,8 +63,12 @@ final class LocalDevice: NSObject, NSWindowDelegate {
       && ProcessInfo.processInfo.systemUptime < readDeadline
   }
   private let cursor = AgentCursor()
+  private var taskCursor = false
   private var allowRun = false
   private var automaticWindow = false
+  private var windowPath = [Int]()
+  private var generation = 1
+  private var beforeInput: (ids: Set<Int>, front: pid_t?, events: [UInt32])?
   private var clipboardVersion: Int?
   private var endpoints = [DesktopPoint]()
   private var targetsUnchanged: Bool {
@@ -100,6 +104,7 @@ final class LocalDevice: NSObject, NSWindowDelegate {
     stop()
   }
   @objc func takeover() {
+    cursor.hide()
     release()
     FileHandle.standardOutput.write(Data("{\"method\":\"takeover\"}\n".utf8))
     stop()
@@ -269,6 +274,13 @@ final class LocalDevice: NSObject, NSWindowDelegate {
       if agent {
         process = NSRunningApplication(processIdentifier: pid)
         guard alive() else { stop() }
+        taskCursor = params["taskCursor"] as? Bool == true
+        if taskCursor { cursor.bind(pid: pid, window: window, activity: .loading) }
+        if automaticWindow, allowRun, sharesImage, params["followWindows"] as? Bool == true,
+          let owner = process, !owner.isTerminated, let bundle = owner.bundleIdentifier,
+          row["bundle"] as? String == bundle {
+          windowPath = [window]
+        }
         return true
       }
       if observing {
@@ -328,6 +340,7 @@ final class LocalDevice: NSObject, NSWindowDelegate {
       && item.duration.seconds.isFinite && progress() + 1 < item.duration.seconds
   }
   func release() {
+    beforeInput = nil
     endpoints.removeAll()
     clipboardVersion = nil
     approved = 0
@@ -372,6 +385,67 @@ final class LocalDevice: NSObject, NSWindowDelegate {
     guard agent, lock == -1, alive(), acquireWriter() else { return false }
     deadline = ProcessInfo.processInfo.systemUptime + 30
     return true
+  }
+  // Include hidden windows. Reappearing documents are not new children.
+  private func ownedWindows() -> [Int: [String: Any]]? {
+    guard let rows = CGWindowListCopyWindowInfo(.optionAll, kCGNullWindowID) as? [[String: Any]]
+    else { return nil }
+    var owned = [Int: [String: Any]]()
+    for row in rows where row[kCGWindowOwnerPID as String] as? Int32 == pid {
+      guard let id = row[kCGWindowNumber as String] as? Int else { return nil }
+      owned[id] = row
+    }
+    return owned
+  }
+
+  private var inputCounters: [UInt32] {
+    let events: [CGEventType] = [.leftMouseDown, .rightMouseDown, .otherMouseDown, .keyDown, .scrollWheel]
+    return events.map { CGEventSource.counterForEventType(.hidSystemState, eventType: $0) }
+  }
+
+  private func beginAction(_ args: [String: Any]) -> Bool {
+    guard !desktopOnly, allowRun, reserveAction() else { return false }
+    cursor.setActivity(.idle)
+    if args["trackWindows"] as? Bool == true, windowPath.last == window,
+      let rows = ownedWindows(), rows[window] != nil {
+      beforeInput = (Set(rows.keys), NSWorkspace.shared.frontmostApplication?.processIdentifier, inputCounters)
+    }
+    return true
+  }
+
+  // One transition per reserved action. Never reactivate a process, transfer
+  // a manual grant or retain the old window's writer on the new surface.
+  private func followWindow(_ args: [String: Any]) -> [String: Any] {
+    let denied = ["error": "target_lost"]
+    guard let before = beforeInput, windowPath.last == window, automaticWindow, agent,
+      sharesImage, allowRun, !observing, !desktopOnly, !processing, lock != -1,
+      ProcessInfo.processInfo.systemUptime < deadline, !IsSecureEventInputEnabled(),
+      let owner = process, !owner.isTerminated, !owner.isHidden, owner.processIdentifier == pid,
+      let bundle = owner.bundleIdentifier, !protected(bundle), args["bundle"] as? String == bundle,
+      args["pid"] as? Int32 == pid, args["window"] as? Int == window,
+      let next = args["next"] as? Int, next > 0, next != window,
+      let returning = args["returning"] as? Bool,
+      let rows = ownedWindows(), let row = rows[next],
+      row[kCGWindowLayer as String] as? Int == 0,
+      row[kCGWindowIsOnscreen as String] as? Bool == true,
+      NSWorkspace.shared.frontmostApplication?.processIdentifier == before.front,
+      inputCounters == before.events
+    else { return denied }
+    if returning {
+      guard windowPath.dropLast().last == next, before.ids.contains(next), rows[window] == nil
+      else { return denied }
+      windowPath.removeLast()
+    } else {
+      guard !before.ids.contains(next), !windowPath.contains(next), rows[window] != nil
+      else { return denied }
+      windowPath.append(next)
+    }
+    release()
+    cursor.hide()
+    window = next
+    generation += 1
+    if taskCursor { cursor.bind(pid: pid, window: window, activity: .loading) }
+    return ["pid": pid, "bundle": bundle, "window": window, "generation": generation]
   }
   private func describe(_ step: [String: Any]) -> String? {
     guard let action = step["action"] as? String else { return nil }
@@ -489,7 +563,6 @@ final class LocalDevice: NSObject, NSWindowDelegate {
   }
 
   func confirmAction(_ args: [String: Any]) -> Bool {
-    cursor.hide()
     guard agent, lock == -1, alive(), let steps = args["steps"] as? [[String: Any]],
       (1...12).contains(steps.count) else { return false }
     let sensitive = ["copy", "cut", "paste", "clipboard_write", "clipboard_read", "press_key"]
@@ -503,6 +576,9 @@ final class LocalDevice: NSObject, NSWindowDelegate {
     guard !desktopOnly || desktop else { return false }
     guard !allowRun || special || desktop || front || modified,
       !(special || desktop) || steps.count == 1 else { return false }
+    // The overlay must not appear in desktop hit tests or follow the real pointer.
+    if desktop || front || modified { cursor.hide() }
+    else { cursor.setActivity(.paused) }
     var points = [DesktopPoint]()
     if desktop {
       let step = steps[0]
@@ -550,6 +626,7 @@ final class LocalDevice: NSObject, NSWindowDelegate {
     let approved = reviewAction("\(selectedName) (#\(window))\n\n\(warning)", scroll)
     guard approved, count == nil || count == NSPasteboard.general.changeCount, reserveAction()
     else { return false }
+    cursor.setActivity(.idle)
     endpoints = points
     clipboardVersion = count
     return true
@@ -616,13 +693,17 @@ final class LocalDevice: NSObject, NSWindowDelegate {
         send(id, ["cancelled": true])
         return
       }
-      send(id, ["pid": pid, "window": window, "allowRun": allowRun, "cursor": agent])
+      send(id, ["pid": pid, "window": window, "allowRun": allowRun, "cursor": agent,
+                "taskCursor": taskCursor])
     case "readTarget":
       guard readable else { stop() }
       send(id, ["pid": pid, "window": window])
     case "sameRegion":
       guard readableByAgent, !processing else { stop() }
       send(id, ["same": WindowVision.sameRegion(args)])
+    case "overlay":
+      guard automaticWindow, allowRun, sharesImage, readableByAgent, !processing else { stop() }
+      send(id, WindowVision.overlay(args))
     case "grid", "ocr":
       guard (readable || (method == "ocr" && (readableByAgent || (desktopOnly && alive())))), !processing else { stop() }
       processing = true
@@ -634,7 +715,8 @@ final class LocalDevice: NSObject, NSWindowDelegate {
           send(id, result)
         }
       }
-    case "beginAction": send(id, ["approved": !desktopOnly && allowRun && reserveAction()])
+    case "beginAction": send(id, ["approved": beginAction(args)])
+    case "followWindow": send(id, followWindow(args))
     case "confirmAction": send(id, ["approved": confirmAction(args)])
     case "validate":
       guard agent else { stop() }
@@ -653,9 +735,17 @@ final class LocalDevice: NSObject, NSWindowDelegate {
                 "writable": current && lock != -1 && targetsUnchanged && ProcessInfo.processInfo.systemUptime < deadline])
     case "confirm": send(id, ["approved": confirm(args["turn"] as? Int ?? -1)])
     case "release":
-      if args["hideCursor"] as? Bool == true { cursor.hide() }
       release()
+      let reset = args["hideCursor"] as? Bool == true
+      if taskCursor {
+        cursor.resume(pid: pid, window: window, reset: reset)
+      } else if reset { cursor.hide() }
+      else { cursor.setActivity(.idle) }
       send(id, [:])
+    case "finishCursor":
+      guard taskCursor, lock == -1 else { stop() }
+      taskCursor = false
+      cursor.finish { send(id, [:]) }
     case "state":
       guard alive() else { stop() }
       send(

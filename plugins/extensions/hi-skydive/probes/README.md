@@ -32,7 +32,7 @@ The host probe uses the actual loop, router and in-memory host with generated fr
 
 The driver probe uses [0.86.0](https://github.com/trycua/cua/tree/cua-driver-rs-v0.86.0/libs/cua-driver/examples/turn-based) at commit `c0d4b49c851fc27859d9ecf39e6e3782900fb264`. It uses direct mode for a private metadata-only handshake, subscribes and expects a refusal before selection. The product launches this same private driver with `mcp --direct`. After local review of a Live menu or hover plan, it starts a separate `mcp --reviewed-pid PID` process limited to the selected PID. This actor offers only `computer` and cannot switch apps. It checks the same version and requires `apps`, `computer` and the preview resource. The pinned release supplies window enumeration in a text block containing JSON. A changed envelope must fail closed.
 
-The pinned sparse checkout lives in `.runtime/hi-skydive/source`. Keep changes in `driver/hi_skydive.rs` and `driver/entry.patch`. When updating the upstream revision, review the Cargo lockfile, Swift bridge versions, notices, permission and protocol checks, then rebuild with an empty cache. Restart the development Runtime after editing native sources.
+The pinned sparse checkout lives in `.runtime/hi-skydive/source`. Keep driver changes in `driver/hi_skydive.rs`, `driver/entry.patch` and `driver/native-click.patch`. The click patch sends a single mouse down/up pair for unmodified native app clicks, keeping browser and Chromium routing intact. When updating the upstream revision, review the patches, Cargo lockfile, Swift bridge versions, notices, permission and protocol checks, then rebuild with an empty cache. Restart the development Runtime after editing native sources.
 
 After the normal workspace build, run from the repository root on macOS.
 
@@ -67,6 +67,14 @@ Add `--ax` to check a full AX read, unchanged revision, focus and targeted typin
 
 Add `--loop` to exercise the bundled single-window task through the registered tool. The probe uses the real CUA driver, scripted streaming replies and a fixed, disposable AppKit layout. It checks list, row, header, composer, action count and screenshot isolation. Combine it with `--stage` to test restoring the window before selection. Use `--loop --mid-stage` to move the selected window into Stage Manager after the list scroll and verify recovery before the row click. No model endpoint is contacted. Add `--crop` with `--loop` to verify a 512 × 384 crop from the same JPEG and the conversion of a crop click to the checked window.
 
+### Independent windows
+
+Run the following from the repository root with the authorized development driver. A local scripted model opens a separate AppKit detail window, closes it from inside the task and verifies the updated original window. Both clicks use current accessibility evidence. The fixture records the number of opens to detect a repeated action.
+
+```sh
+HH_DEV_HARNESS_RESOURCES="$PWD/distributions/public/dist" node plugins/extensions/hi-skydive/probes/chat.mjs --handoff
+```
+
 ### Opt-in model acceptance
 
 Run the following from the repository root on an authorized Runtime Mac with a built plugin, native driver, signed-in Codex CLI and a vision-capable model. Replace the model ID with your selection. This uses real inference and can incur usage. The test starts an ephemeral read-only managed conversation, gives it only the computer tool and restricts its first task to the randomly named fixture. Test-only preferences enable foreground control, image sharing and automatic selection. The model sees the synthetic window and test instructions. No personal conversation or real messaging client is needed. The simulated chat separately checks the recipient, one submission, exact content and an empty composer.
@@ -74,6 +82,8 @@ Run the following from the repository root on an authorized Runtime Mac with a b
 ```sh
 HH_DEV_HARNESS_RESOURCES="$PWD/distributions/public/dist" HH_SKYDIVE_MODEL=your-model-id HH_SKYDIVE_SCENE=stage node --import ./scripts/dev/distribution.mjs --test tests/harness/skydive-live.platform.test.mjs
 ```
+
+Run the same command again with `HH_SKYDIVE_CONTEXT=isolated` for an independent-call baseline. Set `HH_SKYDIVE_SEARCH=1` on both runs to locate the fixture via its Search field instead of scrolling. The test subscribes to the in-process `hi-skydive.inference` diagnostics channel. Compare successful runs with the same action sequence. Each record reports the mode, session start or continuation, elapsed time, first streamed text when available, request text and image bytes and provider token counters when reported. The byte counts describe the new plugin input, excluding prior conversation and host instructions. Cached tokens are included in input tokens. Missing counters are unknown. No screenshots or prompt text are published by the channel.
 
 Set `HH_SKYDIVE_GOAL=1` to exercise a direct Goal run. Use `HH_SKYDIVE_SCENE=window` for an ordinary window or `dock` for a minimized window. The Dock test requires the native minimized flag. Stage Manager can prevent this precondition. No test changes the system window manager.
 

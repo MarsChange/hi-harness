@@ -17,11 +17,13 @@ export async function runWindowTask(
   // Observation and dispatch both pass through this boundary. Preserve only
   // the final failed operation's diagnostic codes, never its window evidence.
   let failure: { stage: string; cause?: string } | undefined;
+  let lastClick: JsonValue | undefined;
   const frames = new CuaFrameSource(
     async (input, attach) => {
       failure = undefined;
       const result = await call(input, attach);
-      const { stage, reason } = object(result);
+      const { stage, reason, click } = object(result);
+      if (click) lastClick = click as JsonValue;
       if (typeof stage === 'string') {
         failure = { stage, ...(typeof reason === 'string' && { cause: reason }) };
       }
@@ -33,7 +35,10 @@ export async function runWindowTask(
     crop,
   );
   const executor = new CuaExecutor(frames);
-  const model = new RuntimeLiveModel(inference);
-  const result = await new LiveLoop({ model, frames, executor, signal }).submitTask(goal);
-  return { ...result, ...failure };
+  const run = (next?: VisualInference['complete']) => {
+    const model = new RuntimeLiveModel(inference, next);
+    return new LiveLoop({ model, frames, executor, signal }).submitTask(goal);
+  };
+  const result = inference.withSession ? await inference.withSession(run) : await run();
+  return { ...result, ...failure, ...(lastClick && { lastClick }) };
 }

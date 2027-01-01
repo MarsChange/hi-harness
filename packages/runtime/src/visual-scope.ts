@@ -65,11 +65,13 @@ export function visualScope(registry: RuntimeModelRegistry | undefined) {
       const release = new AbortController();
       const signal = AbortSignal.any([run.signal, release.signal]);
       let busy = false;
-      const inference: VisualInference = {
-        ...(run.requestText && { requestText: run.requestText }),
-        signal,
-        async complete({ prompt, image, signal: request, onDelta }) {
-          signal.throwIfAborted();
+      const nativeSession = !managed && profile.nativeInference?.withVisualSession;
+      let sessionOpen = false;
+      type Complete = VisualInference['complete'];
+      const guarded =
+        (send: Complete, lifetime: AbortSignal): Complete =>
+        async ({ prompt, image, signal: request, onDelta }) => {
+          lifetime.throwIfAborted();
           if (
             busy ||
             typeof prompt !== 'string' ||
@@ -82,7 +84,7 @@ export function visualScope(registry: RuntimeModelRegistry | undefined) {
                 )))
           )
             throw new ApplicationError('invalid_request', 'Invalid visual inference request');
-          const child = AbortSignal.any([signal, request, AbortSignal.timeout(60000)]);
+          const child = AbortSignal.any([lifetime, request, AbortSignal.timeout(60000)]);
           child.throwIfAborted();
           busy = true;
           try {
@@ -97,9 +99,7 @@ export function visualScope(registry: RuntimeModelRegistry | undefined) {
                 },
               }),
             };
-            const result = managed
-              ? await registry!.visual!(owner, target, model, input)
-              : await profile.nativeInference!.visual!(model, input);
+            const result = await send(input);
             child.throwIfAborted();
             if (!result.text.trim() || result.text.length > 16384)
               throw new ApplicationError('unavailable', 'Invalid visual inference output');
@@ -107,7 +107,39 @@ export function visualScope(registry: RuntimeModelRegistry | undefined) {
           } finally {
             busy = false;
           }
-        },
+        };
+      const inference: VisualInference = {
+        ...(run.requestText && { requestText: run.requestText }),
+        signal,
+        complete: guarded(
+          (input) =>
+            managed
+              ? registry!.visual!(owner, target, model, input)
+              : profile.nativeInference!.visual!(model, input),
+          signal,
+        ),
+        ...(nativeSession && {
+          async withSession<T>(use: (next: Complete) => Promise<T>) {
+            signal.throwIfAborted();
+            if (sessionOpen || busy)
+              throw new ApplicationError('invalid_request', 'Visual session busy');
+            sessionOpen = true;
+            const scope = new AbortController();
+            const lifetime = AbortSignal.any([signal, scope.signal]);
+            try {
+              return await nativeSession(model, async (next) => {
+                try {
+                  lifetime.throwIfAborted();
+                  return await use(guarded(next, lifetime));
+                } finally {
+                  scope.abort();
+                }
+              });
+            } finally {
+              sessionOpen = false;
+            }
+          },
+        }),
       };
       try {
         return await current.run(

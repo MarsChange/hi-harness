@@ -142,6 +142,9 @@ export interface PluginNotifications {
 /** A tool-scoped, tool-free call to the active run's model. No endpoint or credential is exposed. */
 export interface VisualInference {
   readonly signal: AbortSignal;
+  /** Optional private conversation for sequential decisions within this tool call.
+   * Only next shares history. complete remains independent, including inside use. */
+  withSession?<T>(use: (next: VisualInference['complete']) => Promise<T>): Promise<T>;
   /** Only the current direct human message, when the host can isolate it. */
   readonly requestText?: string;
   complete(input: {

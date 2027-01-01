@@ -34,7 +34,7 @@ export function namedControl(element: Fields) {
   );
 }
 
-function bounds(frame: unknown) {
+export function bounds(frame: unknown) {
   if (!frame || typeof frame !== 'object') return;
   const { x, y, w, h } = frame as Fields;
   if (
@@ -102,7 +102,6 @@ export function axTargets(
   );
   const root = roots.length === 1 ? roots[0] : undefined;
   const result: AXTarget[] = [];
-  let budget = 8000;
   const seen = new Set<string>(),
     repeated = new Set<string>();
   for (const [row, el] of elements) {
@@ -124,7 +123,7 @@ export function axTargets(
     )
       continue;
     const labels = names(el);
-    // Include duplicates beyond the text budget when deciding uniqueness.
+    // Include duplicates even when the corresponding row is absent from the window.
     for (const name of labels) {
       if (seen.has(name)) repeated.add(name);
       seen.add(name);
@@ -146,9 +145,6 @@ export function axTargets(
       !parent.is_password &&
       parent.hidden !== true;
     if (partial && !anchored) continue;
-    const length = JSON.stringify({ row, names: labels }).length + 1;
-    if (length > budget) continue;
-    budget -= length;
     result.push({
       row,
       names: labels,

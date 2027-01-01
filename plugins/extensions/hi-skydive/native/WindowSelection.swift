@@ -89,6 +89,26 @@ private func installed(_ name: String) -> [URL] {
   return urls
 }
 
+// Some embedded apps also register as regular applications with their
+// host's display name. Only collapse a match inside another matched bundle.
+func applicationMatches<T>(
+  _ candidates: [T], _ name: String, bundle: (T) -> String?, url: (T) -> URL?
+) -> [T] {
+  guard candidates.count > 1 else { return candidates }
+  let exact = candidates.filter { bundle($0)?.caseInsensitiveCompare(name) == .orderedSame }
+  if !exact.isEmpty { return exact }
+  let paths = candidates.map { url($0)?.standardizedFileURL.resolvingSymlinksInPath().path }
+  let hosts = paths.compactMap { $0.map { $0 + "/Contents/" } }
+  return zip(candidates, paths).compactMap { candidate, path in
+    if let path, hosts.contains(where: { path.hasPrefix($0) }) { return nil }
+    return candidate
+  }
+}
+
+func isThumbnailSize(_ rect: CGRect) -> Bool {
+  rect.width <= 320 && rect.height <= 320
+}
+
 private func resolved(_ apps: [NSRunningApplication], geometry: Bool) -> [String: Any] {
   let pids = apps.map(\.processIdentifier)
   var thumbnails = [Int]()
@@ -104,7 +124,7 @@ private func resolved(_ apps: [NSRunningApplication], geometry: Bool) -> [String
         let rect = CGRect(dictionaryRepresentation: raw)
       else { continue }
       sizes[String(id)] = [Int(rect.width), Int(rect.height)]
-      if rect.width <= 320 && rect.height <= 320
+      if isThumbnailSize(rect)
         && !apps.contains(where: { $0.processIdentifier == owner && $0.isActive })
       {
         thumbnails.append(id)
@@ -137,9 +157,10 @@ extension LocalDevice {
       }
       running = [target]
     } else {
-      running = NSWorkspace.shared.runningApplications.filter {
+      let matchesByName = NSWorkspace.shared.runningApplications.filter {
         !$0.isTerminated && $0.activationPolicy == .regular && matches($0, name)
       }
+      running = applicationMatches(matchesByName, name, bundle: \.bundleIdentifier, url: \.bundleURL)
     }
     let geometry = args["inventory"] as? Bool != true || running.first?.bundleIdentifier == nil
     if args["open"] as? Bool == true {

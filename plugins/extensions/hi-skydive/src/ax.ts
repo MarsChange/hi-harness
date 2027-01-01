@@ -45,28 +45,7 @@ export function windowTree(tree: string) {
 }
 
 export function windowControls(tree: string) {
-  const lines = windowTree(tree).split('\n').map(compactRow);
-  const text = lines.join('\n');
-  if (text.length <= 8000) return { controls: text, clipped: false };
-  // Keep whole editable rows even when long static content precedes them.
-  // Never splice into a multiline value or renumber a native element.
-  let end = Math.max(0, text.lastIndexOf('\n', 8000));
-  // Quoted multiline content may itself contain text resembling an AX row.
-  if (lines.some((line) => (line.match(/"/g)?.length ?? 0) % 2))
-    return { controls: text.slice(0, end), clipped: true };
-  const tail = controlRows(text.slice(end)).filter(
-    (line) =>
-      /^\[\d+\] AX(?:TextField|SearchField|TextArea|ComboBox)\b/.test(line) &&
-      !line.includes('\n') &&
-      line.length <= 512,
-  );
-  let fields = '';
-  for (const line of tail) {
-    if (fields.length + line.length + 3 > 2048) break;
-    fields += '\n- ' + line;
-  }
-  if (fields) end = Math.max(0, text.lastIndexOf('\n', 8000 - fields.length));
-  return { controls: text.slice(0, end) + fields, clipped: true };
+  return windowTree(tree).split('\n').map(compactRow).join('\n');
 }
 
 // The Live writer removes standalone action catalogues. Never remove a flag
@@ -115,6 +94,13 @@ export function listItems(text: string) {
   return items;
 }
 
+export function sameControls(baseline: string, current: string) {
+  return (
+    baseline === current ||
+    baseline.replace(/^ +(?=- )/gm, '') === current.replace(/^ +(?=- )/gm, '')
+  );
+}
+
 // Registry snapshots and Live views are distinct. Only target rows whose
 // identity and complete displayed contents survive the Live writer's compaction.
 export function sameRows(baseline: string, current: string, actions: Action[]) {
@@ -129,8 +115,7 @@ export function sameRows(baseline: string, current: string, actions: Action[]) {
     // A cell can get its name from an unnumbered child and its meaning
     // from a parent. The Live writer flattens indentation, not list order.
     if (/\] AX(?:Cell|Row|ListItem)\b/.test(original[0]!)) {
-      const flat = (tree: string) => tree.replace(/^ +(?=- )/gm, '');
-      return flat(baseline) === flat(current);
+      return sameControls(baseline, current);
     }
     return true;
   });
@@ -204,9 +189,18 @@ function replaceRows(data: Fields, previous: Baseline, snapshot: string) {
     rows[position] = old.slice(0, old.indexOf(prefix)) + '- ' + replacement;
     replacements.push('~ ' + replacement);
   }
-  const controls = rows.join('\n');
-  if (controls.length > 8000) return;
-  return { controls, delta: replacements.join('\n') };
+  return { controls: rows.join('\n'), delta: replacements.join('\n') };
+}
+
+export function isCloseButton(item: Fields) {
+  return (
+    item.role === 'AXButton' &&
+    item.subrole === 'AXCloseButton' &&
+    item.enabled === true &&
+    item.hidden !== true &&
+    Array.isArray(item.actions) &&
+    item.actions.includes('AXPress')
+  );
 }
 
 // One driver process and one window own the baseline. Snapshot IDs never
@@ -215,6 +209,23 @@ export class AXHistory {
   private baseline: Baseline | undefined;
   clear() {
     this.baseline = undefined;
+  }
+
+  // Live can omit the subrole of an unnamed title-bar button. Use only a
+  // matching complete AX snapshot, without taking an extra tree per frame.
+  closeRow(target: Target, controls: string) {
+    const prior = this.baseline;
+    if (
+      !prior?.elements ||
+      prior.pid !== target.pid ||
+      prior.window !== target.window ||
+      !sameControls(prior.controls, controls)
+    )
+      return;
+    const rows = [...prior.elements].filter(([, item]) => isCloseButton(item));
+    if (rows.length !== 1) return;
+    const row = rows[0]![0];
+    if (controlRows(controls).some((line) => line.startsWith('[' + row + '] AXButton'))) return row;
   }
 
   async read(
@@ -239,13 +250,12 @@ export class AXHistory {
       let state: AXState;
       let elements: ReadonlyMap<number, Fields> | undefined;
       if (typeof data.tree_markdown === 'string') {
-        const { controls, clipped } = windowControls(data.tree_markdown);
         state = {
-          controls,
+          controls: windowControls(data.tree_markdown),
           ...(protectedControls(data.tree_markdown) && { protected: true }),
           revision,
           change: 'full',
-          partial: partial || clipped,
+          partial,
         };
         elements = readElements(data);
       } else if (
@@ -284,7 +294,7 @@ export class AXHistory {
         state.targets = axTargets(elements, target, state.controls, state.partial);
       }
       // On macOS the native focus probe runs only for an empty diff.
-      // Ask once against this exact snapshot, including for locally clipped trees.
+      // Ask once against this exact snapshot.
       let baselineId = snapshot;
       let focused = data.focused_element;
       if (

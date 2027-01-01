@@ -121,6 +121,10 @@ export interface RuntimeProfileConfiguration extends RuntimeProfile {
     customModel?: import('@hi-harness/harness-adapter').CustomModel,
   ): Promise<string>;
   nativeInference?: {
+    withVisualSession?<T>(
+      model: import('@hi-harness/contracts').RuntimeModelSelection,
+      use: (next: (input: VisualRequest) => VisualResult) => Promise<T>,
+    ): Promise<T>;
     visual?(
       model: import('@hi-harness/contracts').RuntimeModelSelection,
       input: VisualRequest,

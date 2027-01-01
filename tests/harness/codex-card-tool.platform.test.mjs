@@ -37,6 +37,7 @@ test(
               call_id: 'call_' + n,
               name: 'request_output',
               arguments: JSON.stringify({
+                reason: 'direct_reply',
                 content: {
                   type: 'questionnaire',
                   data: {
@@ -54,6 +55,7 @@ test(
                 call_id: 'call_' + n,
                 name: 'request_output',
                 arguments: JSON.stringify({
+                  reason: 'direct_reply',
                   content: {
                     type: 'form',
                     data: {

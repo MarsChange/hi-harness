@@ -5,7 +5,7 @@ import {
   type TokenUsage,
 } from '@hi-harness/harness-adapter';
 
-/** One product inference request; connection lifetime remains with Host. */
+/** The host can supply its own private tool-free session for consecutive turns. */
 export async function runHarnessInference(
   sdk: Harness,
   input: {
@@ -18,6 +18,7 @@ export async function runHarnessInference(
     onDelta?(text: string): void;
   },
   onUsage: (usage: TokenUsage) => void,
+  sessionId?: string,
 ): Promise<RunResult> {
   input.signal.throwIfAborted();
   const image = input.image?.match(/^data:(image\/(?:png|jpeg));base64,([a-zA-Z0-9+/]+={0,2})$/);
@@ -26,19 +27,23 @@ export async function runHarnessInference(
     (!image || input.image.length > 4194304 || (await sdk.describe()).name !== 'codex')
   )
     throw Error('image_input_unsupported');
-  const session = await sdk.createConversation({
-    ...(input.model
-      ? {
-          model: {
-            id: input.model,
-            ...(input.provider ? { provider: input.provider } : {}),
-            ...(input.reasoningEffort && { reasoningEffort: input.reasoningEffort }),
-          },
-        }
-      : {}),
-    toolNames: [],
-  });
-  const run = await sdk.startRun(session.id, input.prompt, {
+  const id =
+    sessionId ??
+    (
+      await sdk.createConversation({
+        ...(input.model
+          ? {
+              model: {
+                id: input.model,
+                ...(input.provider ? { provider: input.provider } : {}),
+                ...(input.reasoningEffort && { reasoningEffort: input.reasoningEffort }),
+              },
+            }
+          : {}),
+        toolNames: [],
+      })
+    ).id;
+  const run = await sdk.startRun(id, input.prompt, {
     signal: input.signal,
     ...(image && {
       inputBlocks: [

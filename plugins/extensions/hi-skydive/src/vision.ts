@@ -324,8 +324,9 @@ export async function readVision(
   check: () => void,
   attach?: (url: string) => void,
   screenshotOnly = false,
+  composed?: Awaited<ReturnType<Driver['detail']>>,
 ) {
-  const shot = await driver.detail(target);
+  const shot = composed ?? (await driver.detail(target));
   const capturedAt = Date.now();
   check();
   const result = screenshotOnly
@@ -375,39 +376,66 @@ type Line = Awaited<ReturnType<typeof readVision>>['lines'][number];
 
 // Retain only the boxes from the aligned full-window observation. A crop
 // or a proposed coordinate alone is never a new input anchor.
-export function clickRegions(lines: Line[]) {
-  const seen = new Set<string>(),
-    repeated = new Set<string>();
+export type ClickRegion = Region & { neighbor?: Region };
+
+export function clickRegions(lines: Line[], width: number, height: number): ClickRegion[] {
+  const groups = new Map<string, Line[]>();
   for (const line of lines) {
     const name = normalize(line.text);
-    if (seen.has(name)) repeated.add(name);
-    seen.add(name);
+    const group = groups.get(name);
+    if (group) group.push(line);
+    else groups.set(name, [line]);
   }
-  return lines
+  const usable = lines
     .slice(0, 100)
     .filter(
       (line) =>
         line.confidence >= 0.9 &&
         normalize(line.text) &&
-        !repeated.has(normalize(line.text)) &&
         line.width > 0 &&
         line.height > 0 &&
         line.x + line.width <= 1 &&
         line.y + line.height <= 1,
-    )
-    .map(({ x, y, width, height }) => ({ x, y, width, height }));
+    );
+  const box = ({ x, y, width, height }: Line) => ({ x, y, width, height });
+  const unique = usable.filter((line) => groups.get(normalize(line.text))!.length === 1);
+  const regions: ClickRegion[] = unique.map(box);
+  // A repeated title needs an adjacent, independently unique caption in
+  // the same column. A caption shared by two occurrences cannot distinguish them.
+  function adjacent(a: Line, b: Line) {
+    const h = Math.min(a.height, b.height);
+    const gap = Math.abs(a.y + a.height / 2 - b.y - b.height / 2);
+    return (
+      Math.abs(a.x - b.x) * width <= h * height &&
+      gap >= (a.height + b.height) * 0.45 &&
+      gap <= h * 2.25
+    );
+  }
+  for (const line of usable) {
+    const group = groups.get(normalize(line.text))!;
+    if (group.length === 1) continue;
+    const neighbor = unique.find(
+      (other) =>
+        adjacent(line, other) && !group.some((peer) => peer !== line && adjacent(peer, other)),
+    );
+    if (neighbor) regions.push({ ...box(line), neighbor: box(neighbor) });
+  }
+  return regions;
 }
 
 export function alignVision(
   result: Awaited<ReturnType<typeof readVision>>,
   before: ControlView,
   after: ControlView,
+  localOnly = false,
 ) {
   const frame = after.frame;
   if (
     !frame ||
     before.controls !== after.controls ||
-    before.frame?.digest !== frame.digest ||
+    before.frame?.width !== frame.width ||
+    before.frame.height !== frame.height ||
+    (!localOnly && before.frame.digest !== frame.digest) ||
     Math.abs(frame.width * result.height - frame.height * result.width) >
       Math.max(result.width, result.height)
   )

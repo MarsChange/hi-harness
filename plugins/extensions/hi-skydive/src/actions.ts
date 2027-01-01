@@ -130,7 +130,7 @@ export const computerTool = {
               type: 'string',
               minLength: 1,
               maxLength: 4096,
-              description: 'Only with task. The explicit user goal for one window.',
+              description: 'Only with task. The explicit user goal in one Mac app.',
             },
           }
         : {}),
@@ -606,16 +606,41 @@ export function controlRows(controls: string) {
   }
   return rows;
 }
+// The driver renders a title in quotes and a description in parentheses.
+// Skip the value entirely. Attribute strings can contain their own quoted
+// actions and must not be confused with either label.
+export function parseAXRow(line: string) {
+  const match =
+    /^\[(\d+)\] (\w+)(?: "([^"]*)")?(?: = "[^"]*")?(?: \(([^()]*)\))?(?: (\[.*\]))?(?: @\(.*\))?$/.exec(
+      line,
+    );
+  if (!match) return;
+  const [, index, role, title, description, attributes] = match;
+  const row = Number(index);
+  if (!Number.isSafeInteger(row)) return;
+  return { row, role: role!, title, description, attributes };
+}
+
+// Name-based input without native metadata accepts only the known placeholder
+// syntax. Review can read a label even when the attributes are unfamiliar.
+export function namedAXRow(line: string) {
+  const item = parseAXRow(line);
+  if (!item) return;
+  const { row, role, title, description, attributes } = item;
+  const placeholder =
+    attributes && /^\[placeholder="([^"\n]*)"(?: actions=\[[\w, ]*\])?\]$/.exec(attributes)?.[1];
+  if (attributes && placeholder === undefined) return;
+  return {
+    row,
+    role,
+    names: [title, description, placeholder].filter((s): s is string => s !== undefined),
+  };
+}
+
 function control(controls: string, target: Locator): { row: number; line: string } | undefined {
   const rows = controlRows(controls).filter((line) => {
     if ('row' in target) return line.startsWith('[' + target.row + '] ');
-    const match =
-      /^\[\d+\] \w+(?: "([^"]*)")?(?: = "[^"]*")?(?: \(([^()]*)\))?(?: \[placeholder="([^"\n]*)"(?: actions=\[[\w, ]*\])?\])?(?: @\(.*\))?$/.exec(
-        line,
-      );
-    return (
-      match && (match[1] === target.name || match[2] === target.name || match[3] === target.name)
-    );
+    return namedAXRow(line)?.names.includes(target.name);
   });
   const line = rows[0];
   if (

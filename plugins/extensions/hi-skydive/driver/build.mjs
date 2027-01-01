@@ -22,6 +22,7 @@ const git = (args, cwd = source) =>
 
 async function prepareSource() {
   const patch = join(here, 'entry.patch');
+  const nativeClick = join(here, 'native-click.patch');
   if (!existsSync(source)) {
     const staging = await mkdtemp(join(cache, 'checkout-'));
     try {
@@ -62,10 +63,8 @@ async function prepareSource() {
   }
   if (git(['rev-parse', 'HEAD']) !== revision)
     throw Error('Driver checkout does not match the pinned revision');
-  const changed = git(['diff', '--name-only', 'HEAD']);
-  if (!changed) git(['apply', patch]);
-  else if (
-    changed !== 'libs/cua-driver/rust/crates/cua-driver/src/main.rs' ||
+  const main = 'libs/cua-driver/rust/crates/cua-driver/src/main.rs';
+  const diff = (...paths) =>
     git([
       '-c',
       'diff.suppressBlankEmpty=true',
@@ -75,11 +74,36 @@ async function prepareSource() {
       '--abbrev=7',
       '-U3',
       'HEAD',
-    ]) !== (await readFile(patch, 'utf8')).trim()
-  )
+      '--',
+      ...paths,
+    ]);
+  const entryPatch = (await readFile(patch, 'utf8')).trim();
+  const expected = (await readFile(nativeClick, 'utf8')).trim();
+  const other = () => diff('.', ':(exclude)' + main);
+  const previous = other();
+  const entryDiff = diff(main);
+  // Migrate only known revisions of native-click.patch. Never restore an
+  // arbitrary working tree or silently accept local changes to the driver.
+  const legacy = [
+    'ae02bf301e89099c65e2683da4b8f45dd889efdd240cc03c085e7427ae5e6695',
+    'ae670e97eb017386eee7739c09f057d0c0f478c57347965beb759ed4dd09d549',
+  ].includes(
+    createHash('sha256')
+      .update(previous + '\n')
+      .digest('hex'),
+  );
+  if ((entryDiff && entryDiff !== entryPatch) || (previous && previous !== expected && !legacy))
     throw Error(
       'Unexpected changes in cached driver checkout. Keep local changes in driver/ instead.',
     );
+  if (legacy)
+    execFileSync('/usr/bin/git', ['apply', '--reverse', '-'], {
+      cwd: source,
+      input: previous + '\n',
+    });
+  if (!entryDiff) git(['apply', patch]);
+  if (!previous || legacy) git(['apply', nativeClick]);
+  if (diff(main) !== entryPatch || other() !== expected) throw Error('Driver patch mismatch');
   const local = join(here, 'hi_skydive.rs');
   const output = join(entry, 'hi_skydive.rs');
   if (!existsSync(output) || !(await readFile(output)).equals(await readFile(local)))
@@ -120,13 +144,20 @@ async function sameDriver(installed, built) {
 async function build(output, universal) {
   if (process.platform !== 'darwin') throw Error('Hi-Skydive requires macOS');
   const architectures = universal ? ['arm64', 'x64'] : [process.arch];
-  const device = ['main', 'Device', 'AgentCursor', 'Vision', 'WindowSelection', 'Protected'].map(
-    (name) => resolve(here, '../native/' + name + '.swift'),
-  );
+  const device = [
+    'main',
+    'Device',
+    'AgentCursor',
+    'CursorTarget',
+    'Vision',
+    'WindowSelection',
+    'Protected',
+  ].map((name) => resolve(here, '../native/' + name + '.swift'));
   const inputs = [
     'build.mjs',
     'toolchain.mjs',
     'entry.patch',
+    'native-click.patch',
     'hi_skydive.rs',
     'macos/swift',
     'macos/Surface.swift',

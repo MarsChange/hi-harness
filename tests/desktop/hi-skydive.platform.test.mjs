@@ -12,9 +12,10 @@ const mac = { skip: process.platform !== 'darwin', timeout: 60000 };
 const native = fileURLToPath(
   new URL('../../plugins/extensions/hi-skydive/native/', import.meta.url),
 );
-async function deviceHelper(t) {
+async function deviceHelper(t, main) {
   const dir = await testDirectory('hh-skydive-device-');
   const helper = join(dir, 'device');
+  if (main) await writeFile(join(dir, 'main.swift'), main);
   await exec(
     'xcrun',
     [
@@ -23,10 +24,11 @@ async function deviceHelper(t) {
         'main.swift',
         'Device.swift',
         'AgentCursor.swift',
+        'CursorTarget.swift',
         'Vision.swift',
         'WindowSelection.swift',
         'Protected.swift',
-      ].map((name) => join(native, name)),
+      ].map((name) => join(main && name === 'main.swift' ? dir : native, name)),
       '-o',
       helper,
     ],
@@ -34,6 +36,27 @@ async function deviceHelper(t) {
   );
   return helper;
 }
+test('macOS disambiguates only embedded apps sharing the host name', mac, async (t) => {
+  const helper = await deviceHelper(
+    t,
+    `
+    import AppKit
+    let app = NSApplication.shared
+    let paths = ["/A.app/Contents/MacOS/B.app", "/A.app", "/A.app.backup/C.app", "/A.app"]
+    func resolve(_ ids: [Int], _ name: String = "Shared") {
+      print(applicationMatches(ids, name, bundle: { "org.test." + String($0) },
+        url: { URL(fileURLWithPath: paths[$0]) }))
+    }
+    resolve([0, 1])
+    resolve([0, 1], "ORG.TEST.0")
+    resolve([0, 1, 2])
+    resolve([1, 3])
+    resolve([0])
+  `,
+  );
+  const { stdout } = await exec(helper, [], { signal: t.signal });
+  assert.deepEqual(stdout.trim().split('\n').map(JSON.parse), [[1], [0], [1, 2], [1, 3], [0]]);
+});
 test(
   'the Mac approval helper refuses an empty window set without opening a prompt',
   mac,
@@ -105,9 +128,12 @@ test(
     const probe = `
     import AppKit
     NSApplication.shared.setActivationPolicy(.accessory)
-    let target = NSWindow(contentRect: NSRect(x: 1, y: 1, width: 2, height: 2),
+    let target = NSWindow(contentRect: NSRect(x: 95, y: 95, width: 390, height: 120),
                           styleMask: .borderless, backing: .buffered, defer: false)
     target.ignoresMouseEvents = true
+    target.animationBehavior = .none
+    target.isOpaque = false
+    target.backgroundColor = .clear
     target.orderFrontRegardless()
     RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.1))
     let child = Process()
@@ -120,28 +146,69 @@ test(
     let row: [String: Any] = ["pid": getpid(), "window": target.windowNumber, "name": "Fixture"]
     let mode = CommandLine.arguments[2]
     var params: [String: Any] = ["automatic": true, "title": "Fixture", "windows": [row]]
-    if mode == "agent" { params["agent"] = true }
+    if mode == "agent" || mode == "task" { params["agent"] = true }
     else { params["readOnly"] = mode; params["durationSeconds"] = 60 }
-    let request: [String: Any] = ["id": 1, "method": "start", "params": params]
-    try input.fileHandleForWriting.write(contentsOf: JSONSerialization.data(withJSONObject: request) + Data([10]))
-    let reply = output.fileHandleForReading.availableData
+    params["taskCursor"] = mode != "agent"
+    func call(_ method: String, _ args: [String: Any] = [:]) throws -> [String: Any] {
+      var request: [String: Any] = ["method": method, "params": args]
+      if method != "cursor" { request["id"] = 1 }
+      try input.fileHandleForWriting.write(contentsOf: JSONSerialization.data(withJSONObject: request) + Data([10]))
+      if method == "cursor" { return [:] }
+      let reply = output.fileHandleForReading.availableData
+      let message = try JSONSerialization.jsonObject(with: reply) as! [String: Any]
+      return message["result"] as! [String: Any]
+    }
+    func visible() -> [[String: Any]] {
+      let rows = CGWindowListCopyWindowInfo(.optionOnScreenOnly, kCGNullWindowID) as! [[String: Any]]
+      return rows.filter { $0[kCGWindowOwnerPID as String] as? Int32 == child.processIdentifier }
+    }
+    func origin(_ row: [String: Any]) -> CGPoint {
+      CGRect(dictionaryRepresentation: row[kCGWindowBounds as String] as! CFDictionary)!.origin
+    }
+    let result = try call("start", params)
     RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.2))
     guard child.isRunning else { exit(1) }
-    let rows = CGWindowListCopyWindowInfo(.optionOnScreenOnly, kCGNullWindowID) as! [[String: Any]]
-    let visible = rows.filter { $0[kCGWindowOwnerPID as String] as? Int32 == child.processIdentifier }
-    FileHandle.standardOutput.write(reply)
-    print(visible.count)
+    if mode == "task" {
+      let first = visible()
+      precondition(first.count == 1)
+      let id = first[0][kCGWindowNumber as String] as! Int
+      let mark: [String: Any] = ["kind":"click","u":0.3,"v":0.5]
+      _ = try call("cursor", mark)
+      let before = try call("validate")
+      precondition(before["writable"] as? Bool == false)
+      RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.12))
+      precondition(origin(visible()[0]) == origin(first[0]))
+      let approved = try call("beginAction")
+      precondition(approved["approved"] as? Bool == true)
+      _ = try call("cursor", mark)
+      _ = try call("release")
+      let after = try call("validate")
+      precondition(after["writable"] as? Bool == false)
+      RunLoop.main.run(until: Date(timeIntervalSinceNow: 1.6))
+      let current = visible()
+      precondition(current.count == 1 && current[0][kCGWindowNumber as String] as? Int == id)
+      precondition(origin(current[0]) != origin(first[0]))
+      _ = try call("finishCursor")
+      // WindowServer can still list the transparent window for one frame after orderOut.
+      let deadline = Date(timeIntervalSinceNow: 1)
+      while !visible().isEmpty && Date() < deadline {
+        RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.02))
+      }
+    }
+    FileHandle.standardOutput.write(try JSONSerialization.data(withJSONObject: result) + Data([10]))
+    print(visible().count)
   `;
-    for (const mode of ['agent', 'inspect', 'watch']) {
+    for (const mode of ['agent', 'inspect', 'watch', 'task']) {
       const { stdout } = await exec('/usr/bin/swift', ['-e', probe, helper, mode], {
         signal: t.signal,
       });
       const [reply, visible] = stdout.trim().split('\n');
-      const { result } = JSON.parse(reply);
+      const result = JSON.parse(reply);
       if (mode === 'watch') assert.equal(result.cancelled, true);
       else {
-        assert.equal(result.allowRun, mode === 'agent');
-        assert.equal(result.cursor, mode === 'agent');
+        assert.equal(result.allowRun, mode === 'agent' || mode === 'task');
+        assert.equal(result.cursor, mode === 'agent' || mode === 'task');
+        assert.equal(result.taskCursor, mode === 'task');
         assert.ok(result.window > 0);
       }
       assert.equal(visible, '0');
@@ -458,49 +525,97 @@ test('Hi-Skydive in WebKit shows permissions and computer use in both locales', 
 });
 
 test(
-  'the Mac agent pointer cannot take focus or intercept input, follows a drag and fades out',
+  'the Mac agent pointer persists between actions, follows its window and releases on finish',
   mac,
   async (t) => {
-    const dir = await testDirectory('hh-skydive-cursor-');
-    const main = join(dir, 'main.swift'),
-      bin = join(dir, 'cursor');
-    await writeFile(
-      main,
+    const bin = await deviceHelper(
+      t,
       `
     import AppKit
     let app = NSApplication.shared
     app.setActivationPolicy(.accessory)
     let target = NSWindow(contentRect:NSRect(x:140,y:130,width:380,height:180), styleMask:.borderless,backing:.buffered,defer:false)
     target.ignoresMouseEvents=true
-    // A window opening animation changes its CG bounds mid-drag and correctly dismisses the pointer.
     target.animationBehavior = .none
     target.orderFrontRegardless()
     func wait(_ seconds:Double) { RunLoop.main.run(until:Date(timeIntervalSinceNow:seconds)) }
+    func until(_ expected: () -> Bool, line: UInt = #line) {
+      let deadline = Date(timeIntervalSinceNow: 2)
+      while !expected() && Date() < deadline { wait(0.05) }
+      precondition(expected(), "Timed out at line " + String(line))
+    }
     wait(0.12)
     let cursor = AgentCursor()
     let mark:[String:Any]=["kind":"drag","u":0.25,"v":0.5,"toU":0.75,"toV":0.5,"durationMs":360]
     cursor.show(mark,pid:0,window:target.windowNumber)
     precondition(app.windows.allSatisfy{!$0.isVisible || $0 === target})
     let focused = app.keyWindow
-    cursor.show(mark,pid:getpid(),window:target.windowNumber)
+    cursor.bind(pid:getpid(),window:target.windowNumber,activity:.loading)
     guard let panel=app.windows.first(where:{$0 !== target && $0.isVisible}) else {exit(2)}
+    let corner = panel.frame.origin
+    let id = panel.windowNumber
+    cursor.setActivity(.idle)
+    cursor.show(mark,pid:getpid(),window:target.windowNumber)
+    cursor.setActivity(.loading)
     let x=panel.frame.minX
     wait(0.52)
     precondition(panel.isVisible && panel.ignoresMouseEvents && !panel.canBecomeKey && !panel.canBecomeMain)
     precondition(app.keyWindow === focused)
     if !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion { precondition(abs(panel.frame.minX-x-190)<2) }
+    let end = panel.frame.origin
     wait(1.34)
-    precondition(!panel.isVisible)
+    precondition(panel.isVisible && panel.alphaValue == 1 && panel.windowNumber == id && panel.frame.origin == end)
+    cursor.setActivity(.paused)
+    precondition(panel.isVisible && panel.frame.origin == end)
+    cursor.setActivity(.idle)
     cursor.show(["kind":"typing"],pid:getpid(),window:target.windowNumber)
-    precondition(panel.isVisible)
+    precondition(panel.isVisible && panel.frame.origin == corner)
+    cursor.resume(pid:getpid(),window:target.windowNumber,reset:false)
+    until { panel.frame.origin == end }
+    target.setFrameOrigin(NSPoint(x:170,y:160))
+    until { panel.frame.minX == end.x + 30 && panel.frame.minY == end.y + 30 }
+    target.setContentSize(NSSize(width:420,height:180))
+    until { panel.frame.minX == corner.x + 70 }
+    target.setContentSize(NSSize(width:158,height:128))
+    until { !panel.isVisible }
+    target.setContentSize(NSSize(width:420,height:180))
+    until { panel.isVisible && panel.frame.minX == corner.x + 70 }
     target.orderOut(nil)
-    wait(0.32)
+    until { !panel.isVisible }
+    target.orderFrontRegardless()
+    until { panel.isVisible }
+    // Compare against the same panel away from the edges, independent of its artwork and padding.
+    let area = NSScreen.screens[0].visibleFrame
+    let badgeOffset = NSPoint(x: panel.frame.minX - target.frame.maxX, y: panel.frame.minY - target.frame.maxY)
+    func click(_ u: Double, _ v: Double) {
+      cursor.show(["kind":"click","u":u,"v":v],pid:getpid(),window:target.windowNumber)
+      cursor.setActivity(.paused)
+    }
+    click(0.5, 0.5)
+    let tip = NSPoint(x: target.frame.midX - panel.frame.minX, y: target.frame.midY - panel.frame.minY)
+    for u in [0.05, 0.95] {
+      for v in [0.05, 0.95] {
+        target.setFrameOrigin(NSPoint(x: u < 0.5 ? area.minX : area.maxX - target.frame.width,
+                                      y: v < 0.5 ? area.maxY - target.frame.height : area.minY))
+        cursor.resume(pid:getpid(),window:target.windowNumber,reset:true)
+        until {
+          abs(panel.frame.minX - target.frame.maxX - badgeOffset.x) < 1 &&
+          abs(panel.frame.minY - target.frame.maxY - badgeOffset.y) < 1
+        }
+        click(u, v)
+        precondition(abs(panel.frame.minX + tip.x - (target.frame.minX + u * target.frame.width)) < 1)
+        precondition(abs(panel.frame.minY + tip.y - (target.frame.maxY - v * target.frame.height)) < 1)
+      }
+    }
+    var finished = false
+    cursor.finish { finished = true }
+    until { finished && !panel.isVisible }
+    target.setFrameOrigin(NSPoint(x:140,y:130))
+    wait(0.5)
     precondition(!panel.isVisible)
+    precondition(app.keyWindow === focused)
   `,
     );
-    await exec('xcrun', ['swiftc', main, join(native, 'AgentCursor.swift'), '-o', bin], {
-      signal: t.signal,
-    });
     await exec(bin, [], { signal: t.signal });
   },
 );

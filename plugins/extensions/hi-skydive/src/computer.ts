@@ -1,9 +1,27 @@
 import { setTimeout as delay } from 'node:timers/promises';
 import { listInventory, readDisplay, reviewDesktopGesture, type VisualAccess } from './drive.js';
 import { randomUUID } from 'node:crypto';
-import { focusedEditableRow, protectedControls, sameRows, type AXState } from './ax.js';
+import {
+  focusedEditableRow,
+  protectedControls,
+  sameControls,
+  sameRows,
+  type AXState,
+} from './ax.js';
 import { useAccessibility } from './live/grounding.js';
 import { selectWindows, matchTitle, normalize } from './windows.js';
+import {
+  contextItem,
+  contextMenu,
+  type ContextMenu,
+  findPanel,
+  menuField,
+  overlayPanel,
+  panelAction,
+  panelControls,
+  type Panel,
+  type PanelView,
+} from './panels.js';
 import { alignVision, clickRegions, readVision, recognize, type Inspection } from './vision.js';
 import type { JsonValue, PluginHostContext } from '@hi-harness/plugin-sdk';
 import { device, executable } from './device.js';
@@ -18,6 +36,8 @@ import {
   type Action,
   type Observation,
 } from './actions.js';
+import { pendingClick, type ClickReceipt } from './receipts.js';
+import { WindowSession, canNavigateWindow, settleClick } from './window-session.js';
 import { navigationGoal } from './live/route.js';
 import { DriverSetup } from './setup.js';
 import { stdio, type Peer } from './stdio.js';
@@ -53,16 +73,16 @@ const native = {
 // Switching between a registry tree and a compact Live view can change
 // indentation. This alone must never allow replay of unconfirmed input.
 function changed(previous: Observation | undefined, controls: string) {
-  return (
-    previous &&
-    previous.controls !== controls &&
-    previous.controls.replace(/^ +(?=- )/gm, '') !== controls.replace(/^ +(?=- )/gm, '')
-  );
+  return previous && !sameControls(previous.controls, controls);
 }
 
 type ViewEvidence = {
+  menu?: ContextMenu;
+  panel?: PanelView;
   ax?: Pick<AXState, 'revision' | 'partial' | 'focused' | 'targets'>;
   visual?: boolean;
+  captureStart?: Observation['frame'];
+  closeRow?: number;
   regions?: ReturnType<typeof clickRegions>;
   imageOnly?: boolean;
 };
@@ -75,8 +95,10 @@ type Grant = {
   // Only a task-authorized window can keep the direct driver and its AX baseline.
   driver?: Driver;
   hasCursor?: boolean;
+  taskCursor?: boolean;
   desktop?: number;
   visualLoop?: boolean;
+  windows?: WindowSession;
   sharesImage?: boolean;
   app?: string;
   title?: string;
@@ -128,6 +150,17 @@ export class Computer {
     this.driver = undefined;
     this.phase = 'idle';
   }
+  private async finishCursor() {
+    const grant = this.grant;
+    if (!grant?.taskCursor) return;
+    try {
+      await grant.local.request('finishCursor', {}, 1000);
+    } catch (error) {
+      // A lost overlay during teardown cannot invalidate a verified task.
+      if (!(error instanceof Error && ['disconnected', 'timeout'].includes(error.message)))
+        throw error;
+    }
+  }
   private async choose(
     grant: Grant,
     driver: Driver,
@@ -137,6 +170,7 @@ export class Computer {
       goal: boolean;
       zh: boolean;
       automatic: boolean;
+      showCursor: boolean;
       open: boolean;
       drive: boolean;
       navigate: 'open_app' | 'focus_window' | 'restore_window' | undefined;
@@ -149,6 +183,8 @@ export class Computer {
     if (!Array.isArray(windows)) return windows;
     if (app) grant.app = app;
     if (title) grant.title = title;
+    const followWindows = !!(this.task && automatic && options.drive && app && grant.sharesImage);
+    const taskCursor = !!this.task && options.showCursor;
     const selected = await grant.local.request(
       'start',
       {
@@ -160,6 +196,8 @@ export class Computer {
         title,
         automatic,
         shareImage: grant.sharesImage === true,
+        ...(taskCursor && { taskCursor }),
+        ...(followWindows && { followWindows }),
       },
       90000,
     );
@@ -171,6 +209,9 @@ export class Computer {
     grant.automatic = automatic;
     grant.allowRun = selected.allowRun === true;
     grant.hasCursor = selected.cursor === true;
+    grant.taskCursor = taskCursor && selected.taskCursor === true;
+    if (followWindows && grant.allowRun && match.bundle && match.windowSize)
+      grant.windows = new WindowSession(match.pid, match.bundle, match.window);
     return match;
   }
   private check(grant: Grant) {
@@ -228,8 +269,20 @@ export class Computer {
     return {
       status,
       window: target.name,
+      ...(evidence.captureStart && { clickOnly: true }),
+      ...(evidence.closeRow !== undefined && { closeRow: evidence.closeRow }),
+      ...(grant.windows && { windowGeneration: grant.windows.generation }),
       view: token,
-      controls: snapshot.controls,
+      // Parent AX indices can point behind a panel. Only visual coordinates
+      // from the combined image may identify a pointer target in this view.
+      controls: evidence.panel ? '' : snapshot.controls,
+      ...(evidence.panel && {
+        panel: {
+          ...evidence.panel.rect,
+          ...(evidence.panel.focused && { focused: true }),
+          ...(evidence.panel.panelOnly && { panelOnly: true }),
+        },
+      }),
       ...(snapshot.desktopFrame ? { desktopFrame: snapshot.desktopFrame } : {}),
       ...(snapshot.frame
         ? { frame: { width: snapshot.frame.width, height: snapshot.frame.height } }
@@ -255,8 +308,8 @@ export class Computer {
     });
     return {
       ...current,
-      // An isolated inner inference has no previous tree. Supply the materialized
-      // window there, while the outer conversation can consume native changes.
+      // Local grounding always needs the materialized tree. The task ledger
+      // projects changes against the last tree actually seen by its model.
       controls: internal || status === 'stale_view' ? controls : (delta ?? controls),
       ax: {
         revision,
@@ -449,6 +502,7 @@ export class Computer {
             return crop;
           },
         );
+        if (result.status === 'completed') await this.finishCursor();
         return { ...result, route: automaticTask ? 'navigation' : 'task' };
       } finally {
         signal.removeEventListener('abort', cancel);
@@ -496,7 +550,11 @@ export class Computer {
     const epoch = this.epoch;
     let dispatched = false;
     let stage = 'setup';
-    let receipts: { steps?: JsonValue } = {};
+    let receipts: {
+      click?: ClickReceipt;
+      steps?: JsonValue;
+      panelPoint?: { x: number; y: number };
+    } = {};
     this.busy = true;
     try {
       const checking = this.setup.begin('check', zh);
@@ -616,7 +674,7 @@ export class Computer {
           ...(status === 'sent' || status === 'executed' ? { verifyEffect: true } : {}),
         };
       }
-      const target =
+      const selected =
         grant.target ??
         (await this.choose(grant, chooser!, {
           app,
@@ -624,15 +682,17 @@ export class Computer {
           goal: !!origin.goalSession,
           zh,
           automatic: autoSelect && origin.trigger?.kind === 'human',
+          showCursor,
           open: openApp,
           drive,
           navigate: navigation || undefined,
         }));
       this.check(grant);
-      if ('status' in target) {
+      if ('status' in selected) {
         this.stop(false);
-        return target;
+        return selected;
       }
+      let target = selected;
       const plan =
         'steps' in input && previous && previous.expires > Date.now()
           ? prepareSteps(input.steps, previous)
@@ -657,6 +717,14 @@ export class Computer {
       }
       const confirm = plan && (!grant.allowRun || plan.actions.some(needsConfirmation));
       const single = plan?.actions.length === 1 ? plan.actions[0] : undefined;
+      if (
+        plan &&
+        previous?.captureStart &&
+        (!task || confirm || single?.action !== 'click' || isDesktop(single))
+      ) {
+        this.arm(grant);
+        return { status: 'stale_view', help: 'Wait for a stable view before this action.' };
+      }
       if (plan) {
         for (const action of plan.actions) {
           const pending = grant.unconfirmed.get(replayKey(action));
@@ -760,10 +828,39 @@ export class Computer {
       };
       stage = 'validation';
       const desktopFrame = await preflight(() => this.validate(grant, target, !!confirm));
+      // A manual picker, watch or standalone inspection grants one window.
+      // Automatic tasks can also inspect panels attached to the active window.
+      const panels = !!(
+        task &&
+        drive &&
+        autoSelect &&
+        grant.automatic &&
+        grant.app &&
+        grant.allowRun &&
+        grant.sharesImage &&
+        target.bundle &&
+        target.windowSize &&
+        !reviewed &&
+        !confirm
+      );
+      let panel: Panel | undefined;
+      if (previous?.menu) {
+        const allowed =
+          (single?.action === 'click' &&
+            'row' in single &&
+            previous.menu.targets.some((item) => item.row === single.row)) ||
+          (single?.action === 'key' && single.key === 'escape');
+        if (!panels || !allowed) throw Error('panel_restricted');
+      }
+      if (panels && previous?.panel && !plan) {
+        panel = await findPanel(driver, target, { previous: previous.panel });
+        if (panel && panel.target.window !== previous.panel.target.window)
+          throw Error('target_lost');
+      }
       const preferAX = task && input.action === 'observe' && input.mode !== 'combined';
       const usableAX = (state?: AXState): state is AXState =>
         !!state && (!task || useAccessibility(this.task!.goal, state.controls, state));
-      if (input.action === 'observe' && (input.mode === 'ax' || preferAX)) {
+      if (!panel && input.action === 'observe' && (input.mode === 'ax' || preferAX)) {
         const state = await preflight(() => readAX(input.disableDiffing, !!task));
         if (usableAX(state)) {
           if (changed(previous, state.controls)) grant.unconfirmed.clear();
@@ -800,10 +897,26 @@ export class Computer {
         }
         return frame;
       };
+      const route =
+        previous?.panel && single && panelAction(previous.panel, previous.frame, single);
+      if (route === 'refresh') {
+        if (!previous?.panel) throw Error('target_lost');
+        // A transient parent redraw cannot authorize keyboard input. Consume
+        // the old view but keep the panel identity for the next observation.
+        return this.publish(grant, target, previous, 'stale_view', {
+          visual: false,
+          panel: previous.panel,
+        });
+      }
       const readFresh = async () => {
         await bind();
         const fresh = await readControls(
-          requiresFrame && (previous?.visual || grant.visualLoop) ? previous : undefined,
+          requiresFrame &&
+            !route &&
+            !previous?.captureStart &&
+            (previous?.visual || grant.visualLoop)
+            ? previous
+            : undefined,
         );
         if (task && fresh.protected) throw Error('secure_input');
         return fresh;
@@ -815,6 +928,32 @@ export class Computer {
           if (task && before.protected) throw Error('secure_input');
           let image: string | undefined;
           stage = 'vision';
+          let composed, panelView: PanelView | undefined;
+          const retryPanel = async () => {
+            if (!panel || attempt >= 2) throw Error('target_lost');
+            await delay(150);
+            this.check(grant);
+            const next = await findPanel(driver, target, { previous: panel });
+            if (next?.target.window !== panel.target.window) throw Error('target_lost');
+            panel = next;
+            before = await readControls();
+          };
+          if (panel) {
+            const base = await driver.detail(target);
+            try {
+              const { image, ...state } = await overlayPanel(driver, grant.local, panel, base);
+              composed = { ...base, image };
+              panelView = { ...panel, ...state };
+            } catch (error) {
+              if (
+                !(error instanceof Error) ||
+                !['window_not_ready', 'stale_view'].includes(error.message)
+              )
+                throw error;
+              await retryPanel();
+              continue;
+            }
+          }
           const reading = await readVision(
             driver,
             grant.local,
@@ -827,14 +966,28 @@ export class Computer {
                 }
               : undefined,
             screenshotOnly,
+            composed,
           );
           await this.validate(grant, target);
-          const checked = await readControls(before);
+          const checked = await readControls(panelView ? undefined : before);
           if (task && checked.protected) throw Error('secure_input');
           await this.validate(grant, target);
-          const vision = alignVision(reading, before, checked);
+          // A caret can blink behind a separately captured menu. Its own
+          // verified pixels authorize only actions routed to that child.
+          if (panelView && before.frame?.digest !== checked.frame?.digest)
+            panelView.panelOnly = true;
+          // A newly opened window may keep animating outside the target.
+          // Retain both sides of OCR for a local pixel check before a click.
+          const start =
+            attempt &&
+            !panelView &&
+            task &&
+            grant.windows?.inChild &&
+            before.frame?.digest !== checked.frame?.digest
+              ? before.frame
+              : undefined;
+          const vision = alignVision(reading, before, checked, panelView?.panelOnly || !!start);
           if (
-            !task &&
             !vision.aligned &&
             !attempt &&
             before.frame &&
@@ -845,8 +998,30 @@ export class Computer {
             before = checked;
             continue;
           }
+          if (panel) {
+            const current = await findPanel(driver, target, { previous: panel });
+            if (current?.geometry !== panel.geometry) {
+              await retryPanel();
+              continue;
+            }
+          }
+          this.check(grant);
           if (image) attachImage?.(image);
-          return { vision, checked };
+          const evidence: ViewEvidence = {
+            visual: vision.aligned,
+            ...(panelView && { panel: panelView }),
+            ...(vision.aligned && start && { captureStart: start }),
+            ...(task &&
+              vision.aligned &&
+              !vision.truncated && {
+                regions: clickRegions(vision.lines, vision.width, vision.height),
+              }),
+          };
+          if (vision.aligned && !panelView && grant.windows?.inChild) {
+            const row = driver.closeRow(target, checked.controls);
+            if (row !== undefined) evidence.closeRow = row;
+          }
+          return { vision, checked, evidence };
         }
       };
       if (input.action === 'observe') {
@@ -858,15 +1033,12 @@ export class Computer {
         if (!inspection) grant.visualLoop = true;
         // A restore during capture invalidates both the preview and its pixels.
         // Only return evidence from a complete read of the restored window.
-        const { vision, checked } = await preflight(async () =>
+        const { vision, checked, evidence } = await preflight(async () =>
           visualRead(await readFresh(), inspection ?? {}, !inspection || inspection.image === true),
         );
         if (changed(previous, checked.controls)) grant.unconfirmed.clear();
         const current = this.publish(grant, target, checked, 'observed', {
-          visual: vision.aligned,
-          ...(task &&
-            vision.aligned &&
-            !vision.truncated && { regions: clickRegions(vision.lines) }),
+          ...evidence,
           imageOnly: screenshotOnly,
         });
         if (screenshotOnly) {
@@ -931,14 +1103,24 @@ export class Computer {
       if ('status' in fresh) return fresh;
       if (changed(previous, fresh.controls)) grant.unconfirmed.clear();
       const usesDesktop = plan?.actions.some(isDesktop);
-      let changedFrame = requiresFrame && previous?.frame?.digest !== fresh.frame?.digest;
+      let changedFrame =
+        requiresFrame &&
+        (route
+          ? restored ||
+            !previous?.frame ||
+            previous.frame.width !== fresh.frame?.width ||
+            previous.frame.height !== fresh.frame.height
+          : !!previous?.captureStart || previous?.frame?.digest !== fresh.frame?.digest);
       if (
         changedFrame &&
+        !route &&
         task &&
-        !restored &&
         !confirm &&
         !reviewed &&
         previous?.visual &&
+        // A bound restore has already revalidated PID, bundle and window ID.
+        // Require the same window dimensions and exact local pixels as well.
+        (!restored || (!previous.captureStart && target.windowSize && grant.automatic)) &&
         previous.expires > Date.now() &&
         single?.action === 'click' &&
         !isDesktop(single)
@@ -957,9 +1139,10 @@ export class Computer {
         !plan ||
         !previous ||
         previous.expires <= Date.now() ||
-        (previous.ax
-          ? !sameRows(previous.controls, fresh.controls, plan.actions)
-          : previous.controls !== fresh.controls) ||
+        (!previous.menu &&
+          (previous.ax
+            ? !sameRows(previous.controls, fresh.controls, plan.actions)
+            : previous.controls !== fresh.controls)) ||
         (usesDesktop &&
           (previous.desktopFrame?.width !== desktopFrame?.width ||
             previous.desktopFrame?.height !== desktopFrame?.height)) ||
@@ -971,11 +1154,31 @@ export class Computer {
           target,
           fresh,
           !plan && previous && previous.expires > Date.now() ? 'invalid_control' : 'stale_view',
-          { help: 'Nothing sent. Decide again using these updated controls and frame dimensions.' },
+          {
+            ...(previous?.panel && { panel: previous.panel, visual: false }),
+            help: 'Nothing sent. Decide again using these updated controls and frame dimensions.',
+          },
         );
       }
+      const trackPanel =
+        panels &&
+        !previous.menu &&
+        single &&
+        (previous.panel ||
+          single.action === 'click' ||
+          single.action === 'insert' ||
+          single.action === 'type' ||
+          (single.action === 'shortcut' && single.shortcut === 'find'));
+      if (previous.panel && (!panels || !single)) throw Error('denied');
+      const session = panels ? grant.windows : undefined;
+      const navigate = !!(session && single && canNavigateWindow(single));
+      const rightClick = !!(session && single?.action === 'right_click' && !previous.panel);
+      const trackWindows = navigate || rightClick || !!previous.menu;
       if (!confirm) {
-        const reservation = await grant.local.request('beginAction');
+        const reservation = await grant.local.request(
+          'beginAction',
+          trackWindows ? { trackWindows: true } : {},
+        );
         this.check(grant);
         if (reservation.approved !== true) throw Error('denied');
       }
@@ -988,6 +1191,55 @@ export class Computer {
           throw Error('target_lost');
         if (previous.expires <= Date.now()) throw Error('stale_view');
       };
+      // Check again under the native writer lock. A panel must be absent
+      // before its trigger, or exactly match the model's current composite.
+      let dispatchTarget: Target = target,
+        dispatchView = fresh,
+        actions = plan.actions;
+      const visibleBefore = new Set<number>();
+      const item =
+        rightClick && single ? await contextItem(driver, target, fresh, single) : undefined;
+      const field =
+        trackPanel && !previous.panel && single?.action === 'click'
+          ? await menuField(driver, target, fresh, single)
+          : undefined;
+      if (field) actions = [field];
+      const inventory =
+        session && (trackWindows || session.generation > 1)
+          ? await session.inventory(
+              driver,
+              target,
+              previous.panel?.focused ? previous.panel.target.window : target.window,
+            )
+          : undefined;
+      this.check(grant);
+      if (previous.menu) {
+        if (!inventory) throw Error('target_lost');
+        const current = await contextMenu(driver, target, inventory, previous.menu.window, fresh);
+        if (current.identity !== previous.menu.identity) throw Error('target_lost');
+      }
+      if (trackPanel) {
+        const before = await findPanel(driver, target, {
+          ...(previous.panel && { previous: previous.panel }),
+          inventory: visibleBefore,
+          ...(inventory && { snapshot: inventory }),
+        });
+        if (before?.geometry !== previous.panel?.geometry) throw Error('target_lost');
+        this.check(grant);
+      }
+      if (route && previous.panel) {
+        const child = await panelControls(driver, previous.panel);
+        if (
+          child.frame.digest !== previous.panel.digest ||
+          child.snapshot.controls !== previous.panel.controls ||
+          (await findPanel(driver, target, { previous: previous.panel }))?.geometry !==
+            previous.panel.geometry
+        )
+          throw Error('target_lost');
+        dispatchTarget = previous.panel.target;
+        dispatchView = child.snapshot;
+        actions = [route(child.frame)];
+      }
       await validate();
       this.phase = 'acting';
       dispatched = true;
@@ -998,16 +1250,190 @@ export class Computer {
         !usesDesktop &&
         !plan.actions.some((a) => 'delivery' in a && a.delivery === 'foreground')
           ? (mark: Record<string, unknown>) => {
-              if (this.grant === grant) grant.local.notify('cursor', mark);
+              if (this.grant === grant) {
+                if (route && single && 'x' in single && fresh.frame) {
+                  mark.u = single.x / fresh.frame.width;
+                  mark.v = single.y / fresh.frame.height;
+                }
+                grant.local.notify('cursor', mark);
+              }
             }
           : undefined;
-      const result = await driver.act(target, fresh, plan.actions, validate, display);
+      const pending = single && pendingClick(single.action);
+      if (pending) {
+        stage = 'dispatch';
+        // A lost transport reply must not leave a previous successful click
+        // as the most recent receipt for this task.
+        receipts.click = { ...pending, missingReceipt: true };
+      }
+      const result = await driver.act(
+        dispatchTarget,
+        dispatchView,
+        actions,
+        validate,
+        display,
+        route ? target : undefined,
+      );
       this.check(grant);
       const status = result.status;
-      receipts = result.steps ? { steps: result.steps } : {};
+      const { click } = result;
+      receipts = { ...(result.steps && { steps: result.steps }), ...(click && { click }) };
+      const hit = actions[0];
+      if (route && hit && 'x' in hit && dispatchView.frame) {
+        // Private task evidence, measured in the actual child frame after rounding.
+        receipts = {
+          ...receipts,
+          panelPoint: {
+            x: (hit.x + 0.5) / dispatchView.frame.width,
+            y: (hit.y + 0.5) / dispatchView.frame.height,
+          },
+        };
+      }
       if (status === 'denied') {
         this.release();
         return { status, ...receipts };
+      }
+      const hint =
+        result.previewWindow ??
+        (result.windowChange && 'next' in result.windowChange
+          ? result.windowChange.next
+          : undefined);
+      if (click) stage = 'settle';
+      const settled =
+        click && inventory && (navigate || rightClick)
+          ? await settleClick(
+              driver,
+              target,
+              inventory,
+              click,
+              () => this.check(grant),
+              previous.panel?.target.window ?? previous.menu?.window,
+              hint,
+              !!result.windowChange,
+            )
+          : undefined;
+      if (!settled && click?.transientClosed) throw Error('transient_closed');
+      if (
+        rightClick &&
+        settled &&
+        click &&
+        inventory &&
+        hint &&
+        result.windowChange &&
+        'windows' in result.windowChange &&
+        result.windowChange.windows.includes(target.window) &&
+        click.dispatch === 'dispatched' &&
+        click.delivery === 'pointer' &&
+        click.windowDelta?.opened === 1 &&
+        click.windowDelta.closed === 0 &&
+        !click.focusChanged &&
+        !inventory.registry.some((w) => w.window_id === hint && w.is_on_screen) &&
+        !inventory.accessibility.some((w) => w.window === hint) &&
+        !fresh.controls.includes(' AXMenuItem')
+      ) {
+        await grant.local.request('release', { hideCursor: true });
+        await this.validate(grant, target);
+        const menu = await contextMenu(driver, target, settled, hint, await readControls());
+        await this.validate(grant, target);
+        click.recovered = 'context_menu';
+        click.panel = 'opened';
+        return {
+          ...this.publish(grant, target, { controls: menu.controls }, 'sent', { menu }),
+          ax: {
+            change: 'full',
+            partial: true,
+            menu: true,
+            targets: menu.targets,
+            ...(item && { contextItem: item }),
+          },
+          ...receipts,
+          steps: [{ action: 'right_click', status: 'sent' }],
+          verifyEffect: true,
+        };
+      }
+      const clickFailure = click?.axOutcomeUnknown
+        ? 'ax_outcome_unknown'
+        : click?.missingReceipt
+          ? 'missing_receipt'
+          : 'unconfirmed_dispatch';
+      const recoveringWindow =
+        settled &&
+        click?.axOutcomeUnknown &&
+        click.focusChanged &&
+        result.windowChange &&
+        'uncertainAX' in result.windowChange &&
+        result.windowChange.uncertainAX &&
+        !previous.panel &&
+        !previous.menu &&
+        click.windowDelta &&
+        click.windowDelta.opened + click.windowDelta.closed === 1;
+      if (settled && click?.dispatch === 'unknown' && !recoveringWindow) {
+        // No new grant or preview on uncertain input. Only inspect the
+        // original surface if it is still the sole focused target.
+        if (
+          !previous.panel &&
+          !click.focusChanged &&
+          !click.windowDelta?.opened &&
+          settled.candidates.some((w) => w.window === target.window && w.focused && w.geometry)
+        ) {
+          await grant.local.request('release', { hideCursor: true });
+          await this.validate(grant, target);
+          const state = await readAX(false, true);
+          if (state && previous.ax) {
+            click.uiChanged = !!changed(previous, state.controls);
+            click.focusChanged = previous.ax.focused !== state.focused;
+          }
+        }
+        this.release();
+        return { status: 'unknown_outcome', stage: 'dispatch', reason: clickFailure, ...receipts };
+      }
+      if (
+        status === 'unknown_outcome' &&
+        result.windowChange &&
+        session &&
+        inventory &&
+        navigate &&
+        single
+      ) {
+        stage = 'window_transition';
+        const next = await session.follow(
+          driver,
+          grant.local,
+          target,
+          inventory,
+          result.windowChange,
+          dispatchTarget,
+          () => this.check(grant),
+          settled,
+        );
+        target = grant.target = next;
+        grant.unconfirmed.clear();
+        await this.validate(grant, target);
+        // Never reuse the unsolicited preview, its rows, or the old mapping.
+        // Build one complete new baseline before returning to the planner.
+        const state = await readAX(true, true);
+        const verify = async () => {
+          await session.verify(driver, next);
+          if (recoveringWindow && click)
+            click.recovered = click.windowDelta?.opened ? 'window_opened' : 'window_returned';
+        };
+        const sent = {
+          ...receipts,
+          steps: [{ action: single.action, status: 'sent' }],
+          verifyEffect: true,
+        };
+        if (usableAX(state)) {
+          await verify();
+          return { ...this.publishAX(grant, target, state, 'sent', true), ...sent };
+        }
+        grant.visualLoop = true;
+        const { vision, checked, evidence } = await visualRead(await readControls(), {}, true);
+        await verify();
+        return {
+          ...this.publish(grant, target, checked, 'sent', evidence),
+          vision,
+          ...sent,
+        };
       }
       // Check the pasteboard version again before releasing any text to
       // the model. A copy by the user during a read voids that consent.
@@ -1016,11 +1442,33 @@ export class Computer {
         hideCursor: status !== 'sent' && status !== 'executed',
       });
       const dimensions = await this.validate(grant, target);
-      if (previous.ax && (status === 'sent' || status === 'executed')) {
+      if (trackPanel && (status === 'sent' || status === 'executed')) {
+        const next = result.previewWindow;
+        if (next && visibleBefore.has(next) && next !== previous.panel?.target.window)
+          throw Error('target_lost');
+        const follow = route && single?.action === 'click';
+        if (!next && !settled) await delay(follow ? 350 : 180);
+        this.check(grant);
+        panel = await findPanel(driver, target, {
+          ...(previous.panel && { previous: previous.panel }),
+          ...(settled && { snapshot: settled }),
+          ...(next && { preview: next }),
+          ...(follow && { afterClick: visibleBefore }),
+        });
+        if (click && panel && panel.target.window !== previous.panel?.target.window)
+          click.panel = previous.panel ? 'replaced' : 'opened';
+        if (panel) grant.visualLoop = true;
+      }
+      if (!panel && previous.ax && (status === 'sent' || status === 'executed')) {
         const state = await readAX(false, !!task && single?.action === 'click');
         if (usableAX(state)) {
-          if (changed(previous, state.controls)) grant.unconfirmed.clear();
-          else if (status === 'sent') {
+          const controlsChanged = changed(previous, state.controls);
+          if (click) {
+            click.uiChanged = !!controlsChanged;
+            click.focusChanged = !!click.focusChanged || previous.ax.focused !== state.focused;
+          }
+          if (controlsChanged) grant.unconfirmed.clear();
+          if (status === 'sent' && (result.reobserve || !controlsChanged)) {
             for (const action of plan.actions)
               grant.unconfirmed.set(replayKey(action), action.action);
           }
@@ -1032,7 +1480,7 @@ export class Computer {
         }
         if (task) grant.visualLoop = true;
       }
-      if (grant.visualLoop && status !== 'unknown_outcome') await delay(180);
+      if (grant.visualLoop && status !== 'unknown_outcome' && !trackPanel) await delay(180);
       this.check(grant);
       let after = await driver.controls(target, dimensions, visualLoop);
       this.check(grant);
@@ -1042,6 +1490,10 @@ export class Computer {
           status,
           window: target.name,
           controls: after.controls,
+          ...(click && {
+            stage: 'dispatch',
+            reason: clickFailure,
+          }),
           ...receipts,
           help: 'Check these controls for the effect. Do not repeat the action. Access has ended.',
         };
@@ -1050,7 +1502,7 @@ export class Computer {
       // A compact Live row alone has no registry identity or focus evidence.
       // Re-enter AX mode only through the regular snapshot path.
       const nextAX =
-        task && !reviewed && useAccessibility(this.task!.goal, after.controls)
+        task && !panel && !reviewed && useAccessibility(this.task!.goal, after.controls)
           ? await readAX(false, single?.action === 'click')
           : undefined;
       const axOnly = usableAX(nextAX);
@@ -1063,10 +1515,21 @@ export class Computer {
           ? await visualRead(after, {}, true)
           : undefined;
       if (verification) after = verification.checked;
+      if (click)
+        click.uiChanged =
+          after.controls !== fresh.controls ||
+          (!!after.frame && !!fresh.frame && after.frame.digest !== fresh.frame.digest);
       if (after.controls !== fresh.controls) grant.unconfirmed.clear();
-      else if (status === 'sent') {
+      if (status === 'sent' && (result.reobserve || after.controls === fresh.controls)) {
         for (const [i, action] of plan.actions.entries()) {
-          if ('x' in action && !isDesktop(action) && fresh.frame?.digest !== after.frame?.digest)
+          if (
+            !result.reobserve &&
+            'x' in action &&
+            !isDesktop(action) &&
+            (route
+              ? previous.panel?.digest !== verification?.evidence.panel?.digest
+              : fresh.frame?.digest !== after.frame?.digest)
+          )
             continue;
           if (!result.steps || result.steps[i]?.status === 'sent')
             grant.unconfirmed.set(replayKey(action), action.action);
@@ -1082,13 +1545,8 @@ export class Computer {
         ...(axOnly
           ? this.publishAX(grant, target, nextAX, status, true)
           : this.publish(grant, target, after, status, {
+              ...verification?.evidence,
               ...(help && { help }),
-              ...(verification && { visual: verification.vision.aligned }),
-              ...(task &&
-                verification?.vision.aligned &&
-                !verification.vision.truncated && {
-                  regions: clickRegions(verification.vision.lines),
-                }),
             })),
         ...(verification ? { vision: verification.vision, verifyEffect: true } : {}),
         ...(axOnly && { verifyEffect: true }),
@@ -1131,6 +1589,7 @@ export class Computer {
         'ambiguous_target',
         'display_unavailable',
         'protected_app',
+        'panel_restricted',
         'setup_required',
         'open_failed',
         'image',
@@ -1152,14 +1611,32 @@ export class Computer {
           : 'unavailable';
       return {
         status,
-        ...(stage === 'restore' && { stage }),
+        ...receipts,
+        ...((stage === 'restore' || stage === 'window_transition') && { stage }),
+        ...(dispatched &&
+          (receipts.click || stage === 'dispatch') && {
+            stage,
+            reason:
+              known.includes(reason) ||
+              [
+                'transient_closed',
+                'unconfirmed_transition',
+                'unstable_window',
+                'window_not_ready',
+                'protocol',
+                'disconnected',
+                'no_preview',
+              ].includes(reason)
+                ? reason
+                : 'driver_error',
+            ...(receipts.click && { click: { ...receipts.click, requiresVerification: true } }),
+          }),
         ...(status === 'unavailable' && {
           stage,
           reason: ['protocol', 'disconnected', 'no_preview'].includes(reason)
             ? reason
             : 'driver_error',
         }),
-        ...receipts,
       };
     } finally {
       if (this.driver !== this.grant?.driver) {

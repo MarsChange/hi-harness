@@ -15,7 +15,13 @@ export interface LiveFrame {
   jpeg?: Uint8Array;
   /** The image is valid evidence but has no checked input mapping. */
   readOnly?: boolean;
+  clickOnly?: true;
+  closeRow?: number;
+  /** In-window fractions for a verified attached panel, never a target ID. */
+  panel?: { x: number; y: number; width: number; height: number; focused?: true; panelOnly?: true };
   ax?: {
+    menu?: true;
+    contextItem?: string;
     change: string;
     revision?: number;
     focused?: string;
@@ -78,6 +84,7 @@ export interface LiveActionResult {
   finishedAt: number;
   dispatch?: 'sent' | 'executed' | 'unattempted' | 'unknown';
   settledFrameSeq?: number;
+  panelPoint?: { x: number; y: number };
 }
 export interface LiveExecutor {
   execute(
@@ -89,21 +96,11 @@ export interface LiveExecutor {
   beginTask(): void;
   endTask(): Promise<void>;
 }
-export interface ChatTextPart {
-  type: 'text';
-  text: string;
-}
-
-export interface ChatImagePart {
-  type: 'image_url';
-  image_url: { url: string };
-}
-
-export type ChatContentPart = ChatTextPart | ChatImagePart;
-
-export interface ChatMessage {
-  role: 'system' | 'user' | 'assistant';
-  content: string | ChatContentPart[];
+export interface LiveRequest {
+  mode: 'ax' | 'vision' | 'review' | 'crop';
+  prompt: string;
+  image?: string;
+  axChange?: string;
 }
 
 export interface Usage {
@@ -121,8 +118,10 @@ export interface LiveSlowCompletion {
 }
 
 export interface LiveModel {
-  streamFast(m: ChatMessage[], s: AbortSignal): AsyncIterable<string>;
-  completeSlow(m: ChatMessage[], s: AbortSignal): Promise<LiveSlowCompletion>;
+  readonly taskId: string;
+  readonly continuous: boolean;
+  streamFast(m: LiveRequest, s: AbortSignal): AsyncIterable<string>;
+  completeSlow(m: LiveRequest, s: AbortSignal): Promise<LiveSlowCompletion>;
   readonly lastUsage?: Usage;
 }
 export type LiveTaskStatus =

@@ -27,7 +27,7 @@ Conversations 的 ConversationExecutionPort 是此服务的持久桥接适配，
 
 `createHarnessRuntime(bindingInput)` 将 Host 提供的已授权 Harness 资源转换为产品 `RuntimeAdapter`：核对 scope / owner 与冻结配置，维护产品与原生 Session / Run 关联，转换执行、审批、用量和结果；领域能力推导交给 Adapter。Runtime 使用 `describeActions.inheritedTools` 选择实际继承且获授权的默认工具，显式选择不改写，名称 / 说明 / Schema 精确校验仍由 Adapter 执行。它不创建第二个 Run 调度器。
 
-`runHarnessInference(harness, input, onUsage)` 通过 Adapter 执行一次无宿主工具的独立推理，观察原生用量并返回原结果；Host 负责连接和资源释放。应用 bootstrap 将产品执行绑定交给 Runtime，将独立推理函数交给发行装配。原生结果未知仍保留未知，不重新派发。
+`runHarnessInference(harness, input, onUsage, sessionId?)` 通过 Adapter 执行一次无宿主工具的推理，观察原生用量并返回原结果。默认创建独立会话。Host 可在同一连接上提供专用的无工具临时会话 ID 来连续推理，并负责连接和资源释放。应用 bootstrap 将产品执行绑定交给 Runtime，将独立推理函数交给发行装配。原生结果未知仍保留未知，不重新派发。
 
 验收：重复提交一次派发、owner 与 ContextPack 一致、错误身份拒绝、取消与审批绑定原 Run、未知不误判或重跑；steer 贯通 Runtime Host / SDK，回执原样返回，其他 principal/scope、空指令、缺失/结束 Run 拒绝，干预不增加派发次数。相关回归见[steering-idempotency.integration.test.mjs](../../tests/conversations/steering-idempotency.integration.test.mjs)。
 

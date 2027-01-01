@@ -148,6 +148,7 @@ export async function selectWindows(
   }
   let last = '';
   let reopened = state.launched === true;
+  let awaitingFocus = false;
   const deadline = Date.now() + 5000;
   for (;;) {
     const all: Candidate[] = scoped
@@ -166,6 +167,21 @@ export async function selectWindows(
     if (automatic && !title && rows.length > 1) {
       const preferred = rows.find((w) => w.focused) ?? rows.find((w) => w.main);
       if (preferred) rows = [preferred];
+      else if (scoped && !previous && !pinned && (open || navigate)) {
+        // An inactive app can expose only CG placeholders until macOS
+        // reopens it. Resolve the same process once, then wait for AX.
+        // Never pick a document by area, title order or z-order.
+        if (!awaitingFocus && !reopened && rows.every((w) => !w.ax)) {
+          await resolve(true, open, pid);
+          reopened = open;
+          raised = !open;
+          awaitingFocus = true;
+        }
+        if (awaitingFocus && Date.now() < deadline) {
+          await refresh();
+          continue;
+        }
+      }
     }
     if (pinned && rows.length && (rows.length !== 1 || rows[0]?.window !== pinned))
       throw Error('target_lost');

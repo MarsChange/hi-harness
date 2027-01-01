@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { channel } from 'node:diagnostics_channel';
 import { Computer } from '../../plugins/extensions/hi-skydive/dist/computer.js';
 import test from 'node:test';
 import { Broker } from '../../plugins/extensions/hi-skydive/dist/broker.js';
@@ -9,6 +10,7 @@ import {
   receipt,
 } from '../../plugins/extensions/hi-skydive/dist/driver.js';
 import { Session } from '../../plugins/extensions/hi-skydive/dist/session.js';
+import { LiveLedger } from '../../plugins/extensions/hi-skydive/dist/live/ledger.js';
 import { stdio } from '../../plugins/extensions/hi-skydive/dist/stdio.js';
 
 import {
@@ -538,6 +540,7 @@ function computerFixture(t) {
     releases: 0,
     reads: 0,
     cursorMarks: [],
+    cursorEvents: [],
     reviewed: [],
     stopped: 0,
     view: 0,
@@ -577,16 +580,28 @@ function computerFixture(t) {
             return state.ocr(args);
           }
           if (method === 'sameRegion' && state.sameRegion) return state.sameRegion(args);
+          if (method === 'overlay' && state.overlay) return state.overlay(args);
           if (method === 'start') {
             state.chooser.push(args);
             if (state.cancel) return { cancelled: true };
             bound = args;
+            if (args.taskCursor && state.hasCursor) state.cursorEvents.push('start');
             return {
               pid: selected.pid,
               window: windowId,
               allowRun: state.allowRun,
               cursor: state.hasCursor,
+              taskCursor: args.taskCursor && state.hasCursor,
             };
+          }
+          if (method === 'finishCursor') {
+            assert.ok(bound?.taskCursor && state.hasCursor);
+            state.cursorEvents.push('finish');
+            return {};
+          }
+          if (method === 'followWindow' && state.follow) {
+            assert.ok(bound?.automatic && bound.followWindows && bound.shareImage);
+            return state.follow(args);
           }
           if (method === 'validate' && state.offscreen) return { error: 'window_not_ready' };
           if (method === 'validate')
@@ -612,7 +627,9 @@ function computerFixture(t) {
           }
           throw Error('Unexpected device request');
         },
-        close() {},
+        close() {
+          if (bound?.taskCursor && state.hasCursor) state.cursorEvents.push('close');
+        },
         notify(method, params) {
           assert.equal(method, 'cursor');
           state.cursorMarks.push(params);
@@ -678,6 +695,8 @@ function computerFixture(t) {
                 });
               return response;
             }
+            if (state.panelRead && args.window !== windowId)
+              return state.panelRead(args.window, ++state.view);
             assert.equal(args.window, windowId);
             state.reads++;
             if (state.unavailableReads?.includes(state.reads)) {
@@ -1044,7 +1063,7 @@ test('native takeover invalidates a pending confirmation and parallel writes sta
   assert.equal((await pending).status, 'stopped');
   assert.equal(state.writes.length, 0);
 });
-test('the app menu and incomplete controls outside the window text budget cannot be selected', async (t) => {
+test('long window views preserve complete rows while app menus and oversized individual inputs stay restricted', async (t) => {
   const { run, state } = computerFixture(t);
   state.controls =
     '- [0] AXWindow "Test"\n - [1] AXButton "7"\n- [2] AXMenuBar\n - [3] AXMenuBarItem "Apple"';
@@ -1056,7 +1075,7 @@ test('the app menu and incomplete controls outside the window text budget cannot
   );
   state.controls = '- [0] AXWindow "Test"\n - [1] AXTextField ' + 'x'.repeat(8000);
   const next = await run({ action: 'observe' });
-  assert.equal(next.controls, '- [0] AXWindow "Test"');
+  assert.equal(next.controls, state.controls);
   assert.equal((await run({ action: 'click', view: next.view, row: 1 })).status, 'invalid_control');
   assert.equal(state.prompts.length, 0);
   assert.equal(state.chooser.length, 1);
@@ -1549,6 +1568,39 @@ test('scoped inventory lists minimized and off-Space windows without activating 
   assert.equal(state.chooser.length, 0);
   assert.equal(state.reads, 0);
 });
+test('open refreshes an inactive CG-only inventory before selecting among same-title windows', async (t) => {
+  for (const moved of [false, true]) {
+    const { state, run } = chatFixture(t);
+    let reopens = 0;
+    appWindows(
+      state,
+      () => (reopens ? [{ ...standardWindow, focused: true }] : []),
+      () => [
+        { ...cgWindow(42, 200, 390), title: 'A', is_on_screen: false },
+        { ...cgWindow(windowId), is_on_screen: !!reopens },
+      ],
+    );
+    state.resolve = ({ pid, open }) => {
+      if (pid && open) {
+        assert.equal(pid, selected.pid);
+        reopens++;
+      }
+      return {
+        bundle: reopens && moved ? 'another.bundle' : appIdentity.bundle,
+        active: !!reopens,
+      };
+    };
+    const output = await run({ action: 'open_app', app: 'Viewer' });
+    assert.equal(output.status, moved ? 'target_lost' : 'observed');
+    assert.equal(reopens, 1);
+    assert.deepEqual(
+      state.chooser.flatMap((c) => c.windows.map((w) => w.window)),
+      moved ? [] : [windowId],
+    );
+    assert.equal(state.writes.length, 0);
+  }
+});
+
 test('a true small window and a sparse AX application can each be observed', async (t) => {
   for (const sparse of [true, false]) {
     const { state, run } = chatFixture(t);
@@ -2051,6 +2103,37 @@ test('name lookup fails closed on ambiguity, hidden menu entries and protected f
   assert.equal(state.prompts.length, 0);
   assert.equal(state.writes.length, 0);
 });
+test('typed click receipts preserve explicit counts and reject inconsistent delivery evidence', async (t) => {
+  for (const action of ['click', 'double_click', 'right_click']) {
+    const { run, state } = computerFixture(t);
+    const { view } = await run({ action: 'observe' });
+    const requestedCount = action === 'double_click' ? 2 : 1;
+    const invalid = action === 'right_click';
+    const click = {
+      requestedCount: invalid ? 2 : requestedCount,
+      delivery: 'pointer',
+      dispatch: 'verified',
+      axOutcomeUnknown: false,
+      title: 'private',
+    };
+    state.batch = (actions, id) => {
+      state.writes.push(...actions);
+      return result(
+        id,
+        { ...executed, timeline: { steps: [{ action, ok: true, click }] } },
+        '1. ' + action + ' ok',
+      );
+    };
+    const output = await run({ action, view, row: 0 });
+    assert.equal(output.status, invalid ? 'unknown_outcome' : 'executed');
+    assert.equal(output.click.requestedCount, requestedCount);
+    assert.equal(output.click.dispatch, invalid ? 'unknown' : 'verified');
+    assert.equal(output.click.requiresVerification, invalid);
+    assert.equal(state.writes.length, 1);
+    assert.doesNotMatch(JSON.stringify(output.click), /private/);
+  }
+});
+
 test('coordinates require an unchanged actionable frame and both drag endpoints inside it', async (t) => {
   const { run, state } = computerFixture(t);
   state.allowRun = true;
@@ -2761,10 +2844,27 @@ function liveFixture(t, decide) {
   const inference = {
     signal: new AbortController().signal,
     async complete({ prompt, image, signal, onDelta }) {
-      const { untrustedWindow, mode, goal, history, target } = JSON.parse(
-        prompt.split('\n\n').at(-1),
-      );
-      frames.push({ frame: untrustedWindow, image, mode, goal, history, target });
+      const {
+        untrustedWindow,
+        mode,
+        goal,
+        history,
+        target,
+        receipt,
+        panelEvents,
+        navigationEvidence,
+      } = JSON.parse(prompt.split('\n\n').at(-1));
+      frames.push({
+        frame: untrustedWindow,
+        image,
+        mode,
+        goal,
+        history,
+        target,
+        receipt,
+        panelEvents,
+        navigationEvidence,
+      });
       const text = await decide({
         frame: untrustedWindow,
         mode,
@@ -2797,8 +2897,13 @@ test('a window task maps image pixels, reuses one grant, and reviews the new fra
           : 'done "found"'
       : verified,
   );
-  state.sent = true;
+  state.hasCursor = state.sent = true;
   const result = await run(taskInput, { goalSession: true });
+  assert.deepEqual(state.cursorEvents, ['start', 'finish', 'close']);
+  assert.deepEqual(
+    state.cursorMarks.map((mark) => mark.kind),
+    ['scroll', 'click'],
+  );
   assert.equal(result.status, 'completed');
   assert.equal(result.lastDispatch, 'sent');
   assert.equal(result.actions, 2);
@@ -2817,6 +2922,19 @@ test('a window task maps image pixels, reuses one grant, and reviews the new fra
   assert.doesNotMatch(JSON.stringify(result), /base64|文件传输助手|controls|view"/);
   assert.equal((await run(taskInput, { goalSession: true })).status, 'stopped');
 });
+test('disabling the task cursor suppresses both waiting feedback and dispatch marks', async (t) => {
+  const { state, run } = liveFixture(t, ({ turn, fast }) =>
+    fast ? (turn === 1 ? 'click 1200 400' : 'done "found"') : verified,
+  );
+  state.hasCursor = true;
+  state.showCursor = false;
+  const result = await run(taskInput);
+  assert.equal(result.status, 'completed');
+  assert.equal(state.writes.length, 1);
+  assert.equal(state.chooser[0].taskCursor, undefined);
+  assert.deepEqual(state.cursorEvents, []);
+  assert.deepEqual(state.cursorMarks, []);
+});
 test('stale controls require an entirely new model decision before input', async (t) => {
   const { run, state, frames } = liveFixture(t, ({ state, fast, turn }) => {
     if (!fast) return verified;
@@ -2832,6 +2950,1319 @@ test('stale controls require an entirely new model decision before input', async
   assert.equal(state.chooser.length, 1);
   assert.match(frames[1].frame.controls, /Replacement/);
   assert.deepEqual(state.writes, [{ click: { row: 0 } }]);
+});
+test('a popup after dispatch can be discarded only with an intact journal and original AX focus', async (t) => {
+  for (const scenario of ['popup', 'focus', 'document', 'missing', 'early', 'absent', 'enter']) {
+    const { state, run, frames } = liveFixture(t, ({ turn, fast }) =>
+      !fast
+        ? verified
+        : turn === 1
+          ? scenario === 'enter'
+            ? 'press Enter'
+            : 'click 400 200'
+          : 'done "verified on parent"',
+    );
+    const next = windowId + 500;
+    appWindows(
+      state,
+      () => [
+        { ...standardWindow, focused: !state.writes.length || scenario !== 'focus' },
+        ...(state.writes.length && scenario === 'document'
+          ? [{ ...standardWindow, window: next }]
+          : []),
+      ],
+      () => [cgWindow(windowId), ...(state.writes.length ? [cgWindow(next)] : [])],
+    );
+    state.batch = (actions, view) => {
+      state.writes.push(...actions);
+      const action = Object.keys(actions[0])[0];
+      const response = result(
+        view,
+        {
+          ...executed,
+          window: next,
+          missing_receipt: scenario === 'missing',
+          timeline: {
+            window_change_ms: scenario === 'early' ? 1 : 3,
+            steps: [{ action, ok: true, end_ms: 2 }],
+          },
+        },
+        'Sent = outcome unconfirmed. Check the attached view.',
+      );
+      response.content.push(
+        { type: 'text', text: '1. ' + action + ' sent' },
+        {
+          type: 'text',
+          text:
+            'Windows: ' +
+            JSON.stringify({ [next]: {}, ...(scenario !== 'absent' && { [windowId]: {} }) }),
+        },
+        { type: 'text', text: 'Current view ' + view + ' · window ' + next + '\nprivate popup' },
+      );
+      return response;
+    };
+    const output = await run(taskInput);
+    assert.equal(state.writes.length, 1);
+    assert.equal(output.lastDispatch, scenario === 'popup' ? 'sent' : 'unknown', scenario);
+    if (scenario === 'popup') {
+      assert.equal(output.status, 'completed');
+      assert.doesNotMatch(JSON.stringify(frames), /private popup/);
+    } else {
+      assert.equal(output.reason, 'unknown_outcome', scenario);
+      assert.equal(frames.length, 1);
+    }
+  }
+});
+function panelFixture(t, scenario) {
+  const panelId = 106;
+  const editor = scenario.startsWith('editor');
+  const picker = scenario.startsWith('editor picker');
+  const title = editor ? 'Options' : '';
+  const fixture = liveFixture(t, ({ turn, fast, state, frame }) => {
+    if (!fast) return verified;
+    if (turn === 1) return editor ? 'click_row 1' : 'hotkey cmd+f';
+    if (turn === 2) {
+      if (editor && !frame.attachedPanel) return 'pause "No verified menu"';
+      state.decided = true;
+      if (scenario === 'scroll') return 'scroll 600 300 0 3';
+      if (scenario === 'manual') return 'done "checked parent"';
+      if (scenario === 'editor blink outside') return 'click 1150 700';
+      if (scenario === 'blink typing') return 'type "sample"';
+      return 'click 600 300';
+    }
+    if (scenario === 'new window' && turn === 3) return state.childCommand ?? 'click 400 200';
+    if (scenario === 'blink typing' && turn === 3) return 'click 600 300';
+    if (turn === 3 && frame.attachedPanel?.focused)
+      return scenario === 'editor picker outside' ? 'click 1150 700' : 'press Escape';
+    return 'done "verified parent"';
+  });
+  const { state } = fixture;
+  const picking = () => picker && state.writes.length === 2;
+  const currentId = () => (picking() ? panelId + 1 : panelId);
+  const panelFrame = state.frame;
+  if (editor) {
+    state.controls =
+      '- [0] AXWindow "Viewer"\n- [1] AXTextField = "Category" [id=category actions=[confirm]]';
+    state.axReply = (_, snapshot) => ({
+      tree_markdown: state.controls,
+      elements: [
+        { role: 'AXWindow', frame: { x: 0, y: 40, w: 800, h: 400 } },
+        {
+          role: 'AXTextField',
+          enabled: true,
+          label: 'Category',
+          parent_index: 0,
+          actions: ['AXShowMenu', 'AXConfirm'],
+          automation_id: 'category',
+          frame: { x: 200, y: 65, w: 100, h: 20 },
+        },
+      ].map((element, i) => ({ ...element, element_index: i, element_token: snapshot + ':' + i })),
+    });
+  }
+  if (scenario === 'manual') state.autoSelect = false;
+  const visible = () =>
+    state.writes.length === 1 ||
+    picking() ||
+    scenario === 'editor preexisting' ||
+    scenario === 'preexisting' ||
+    (scenario === 'scroll' && state.writes.length === 2);
+  const ocr = state.ocr;
+  state.ocr = (args) => {
+    const result = ocr(args);
+    if (visible())
+      result.lines = [
+        { text: 'fixture', x: 0.325, y: 0.325, width: 0.1, height: 0.1, confidence: 1 },
+        { text: 'other', x: 0.15, y: 0.16, width: 0.1, height: 0.1, confidence: 1 },
+      ];
+    return result;
+  };
+  state.panelReads = 0;
+  state.overlay = ({ image, panel }) => {
+    assert.equal(panel.x, 0.125);
+    assert.equal(panel.y, 0.125);
+    assert.equal(panel.width, 0.5);
+    assert.equal(panel.height, 0.5);
+    state.composites = (state.composites ?? 0) + 1;
+    if (
+      scenario.startsWith('editor blink') ||
+      scenario === 'editor picker' ||
+      (scenario === 'blink typing' && state.composites === 1)
+    ) {
+      const data = Buffer.from(state.frame.data, 'base64');
+      data[32] ^= 1;
+      state.frame = { ...state.frame, data: data.toString('base64') };
+    }
+    return { image };
+  };
+  appWindows(
+    state,
+    () => [
+      {
+        ...standardWindow,
+        height: 400,
+        main: true,
+        focused: !picking() && !(scenario === 'lost focus' && state.decided),
+      },
+      ...(visible()
+        ? [
+            {
+              window: currentId(),
+              focused: picking() && scenario !== 'editor picker no focus',
+              standard:
+                scenario === 'document' ||
+                scenario === 'editor document' ||
+                (picking() && scenario === 'editor picker document'),
+              width: 400,
+              height: 200,
+              title: picking() ? '' : scenario === 'editor other title' ? 'Other' : title,
+            },
+          ]
+        : []),
+    ],
+    () => {
+      const child = {
+        ...cgWindow(currentId()),
+        layer: editor ? 0 : 3,
+        title: picking() ? '' : title,
+        bounds: { x: 100, y: 90, width: 400, height: 200 },
+      };
+      if (picking() && scenario === 'editor picker detached') {
+        child.bounds.y = 300;
+        child.bounds.height = 120;
+      }
+      if (scenario === 'moved' && state.decided) child.bounds.x++;
+      if (scenario === 'replaced' && state.decided) child.window_id++;
+      if (scenario === 'other parent') child.parent_window_id = 99;
+      return [
+        cgWindow(windowId, 800, 400),
+        ...(visible() ? [child] : []),
+        ...(visible() && scenario === 'ambiguous' ? [{ ...child, window_id: panelId + 1 }] : []),
+      ];
+    },
+  );
+  state.panelRead = (window, view) => {
+    assert.equal(window, currentId());
+    state.panelReads++;
+    state.panelView = view;
+    const response = result(
+      view,
+      { window },
+      'Current view ' +
+        view +
+        ' · window ' +
+        window +
+        '\n- [0] AXWindow' +
+        (editor ? '\n  - AXCell (Alpha)\n    - AXStaticText = "Alpha"' : ''),
+    );
+    const data = Buffer.from(panelFrame.data, 'base64');
+    if (state.decided && scenario === 'pixels') data[32] ^= 1;
+    response.content[1] = { ...panelFrame, data: data.toString('base64') };
+    return response;
+  };
+  const registry = state.registry;
+  state.registry = (name, args) => {
+    if (name !== 'get_window_state' || args.window_id !== currentId()) return registry(name, args);
+    assert.equal(args.pid, selected.pid);
+    assert.equal(args.display_only, true);
+    const data = {
+      pid: selected.pid,
+      window_id: currentId(),
+      display_only: true,
+      screenshot_frame_valid: true,
+      screenshot_width: 800,
+      screenshot_height: 400,
+      screenshot_mime_type: jpeg.mimeType,
+      window_bounds: {
+        width: 400,
+        height: scenario === 'resize' && state.panelReads === 1 ? 190 : 200,
+      },
+    };
+    return { structuredContent: data, content: [jpeg] };
+  };
+  state.batch = (actions, view) => {
+    state.writes.push(...actions);
+    if (editor && state.writes.length === 1) {
+      if (scenario === 'editor no transition') return result(view, executed);
+      const r = result(
+        view,
+        {
+          ...executed,
+          window: panelId,
+          timeline: { window_change_ms: 11, steps: [{ action: 'click', ok: true, end_ms: 10 }] },
+        },
+        '1. click sent',
+      );
+      r.content.push(
+        { type: 'text', text: 'Windows: ' + JSON.stringify({ [windowId]: {}, [panelId]: {} }) },
+        {
+          type: 'text',
+          text: 'Current view ' + view + ' · window ' + panelId + '\n- [0] AXWindow',
+        },
+      );
+      return r;
+    }
+    if (state.writes.length === 1)
+      return result(view, { ...executed, timeline: { steps: [{ action: 'shortcut', ok: true }] } });
+    assert.equal(view - 1, state.panelView);
+    if (picking()) return result(view, { ...executed, window: panelId });
+    if (scenario === 'scroll')
+      return result(view, {
+        ...executed,
+        window: panelId,
+        timeline: { steps: [{ action: 'scroll', ok: true }] },
+      });
+    const action = picker ? 'key' : 'click';
+    const r = result(
+      view,
+      {
+        ...executed,
+        missing_receipt: scenario === 'missing',
+        timeline: { window_change_ms: 11, steps: [{ action, ok: true, end_ms: 10 }] },
+      },
+      '1. ' + action + ' sent',
+    );
+    r.content.push(
+      { type: 'text', text: 'Windows: ' + JSON.stringify({ [windowId]: {} }) },
+      { type: 'text', text: 'Current view ' + view + ' · window ' + windowId + '\nparent' },
+    );
+    return r;
+  };
+  return fixture;
+}
+test('a native open and close pair before the first preview stops a repeated menu click', async (t) => {
+  const { run, state, frames } = liveFixture(t, () => 'click 400 200');
+  appWindows(
+    state,
+    () => [{ ...standardWindow, height: 400 }],
+    () => [cgWindow(windowId, 800, 400)],
+  );
+  state.batch = (actions, view) => {
+    state.writes.push(...actions);
+    const click = {
+      requestedCount: 1,
+      delivery: 'pointer',
+      dispatch: 'dispatched',
+      axOutcomeUnknown: false,
+      transientClosed: true,
+    };
+    return result(
+      view,
+      { ...executed, timeline: { steps: [{ action: 'click', ok: true, click }] } },
+      '1. click ok',
+    );
+  };
+  const output = await run(taskInput);
+  assert.equal(output.cause, 'transient_closed');
+  assert.equal(output.lastClick.transientClosed, true);
+  assert.equal(output.lastClick.delivery, 'pointer');
+  assert.equal(output.lastClick.panel, 'dismissed');
+  assert.equal(state.writes.length, 1);
+  assert.equal(frames.length, 1);
+});
+
+test('a transient menu dismissed after its preview stops the task without a second click', async (t) => {
+  const { run, state, frames } = panelFixture(t, 'editor');
+  const registry = state.registry;
+  let samples = 0;
+  state.registry = (name, args) => {
+    const result = registry(name, args);
+    if (state.writes.length && name === 'list_windows' && ++samples > 2)
+      result.structuredContent.windows = result.structuredContent.windows.slice(0, 1);
+    return result;
+  };
+  const output = await run({ ...taskInput, goal: 'Inspect Category and select Alpha' });
+  assert.equal(output.status, 'paused');
+  assert.equal(output.cause, 'transient_closed');
+  assert.equal(output.stage, 'settle');
+  assert.equal(output.lastClick.panel, 'dismissed');
+  assert.deepEqual(output.lastClick.windowDelta, { opened: 1, closed: 1 });
+  assert.equal(state.writes.length, 1);
+  assert.equal(frames.length, 1);
+});
+
+test('a named layer-zero menu needs a fresh transition and a nonstandard window', async (t) => {
+  const { run, state, frames } = panelFixture(t, 'editor');
+  const result = await run({ ...taskInput, goal: 'Inspect Category and select Alpha' });
+  assert.equal(result.status, 'completed', JSON.stringify(result));
+  assert.deepEqual(state.writes, [
+    { click: { point: [120, 16] } },
+    { click: { point: [193, 97] } },
+  ]);
+  assert.equal(frames[1].frame.controls, '');
+  assert.equal(state.composites, 1);
+  assert.equal(result.lastClick.panel, 'closed');
+  assert.deepEqual(result.lastClick.windowDelta, { opened: 0, closed: 1 });
+  for (const scenario of [
+    'editor preexisting',
+    'editor no transition',
+    'editor document',
+    'editor other title',
+  ]) {
+    const other = panelFixture(t, scenario);
+    await other.run({ ...taskInput, goal: 'Inspect Category and select Alpha' });
+    assert.equal(other.state.writes.length, 1, scenario);
+    assert.equal(other.state.panelReads, 0, scenario);
+    assert.equal(other.state.composites, undefined, scenario);
+  }
+});
+test('a blinking parent allows only verified child input and an overlapping focused picker can return to its parent', async (t) => {
+  const { state, run, frames } = panelFixture(t, 'editor picker');
+  const r = await run({
+    ...taskInput,
+    goal: 'Inspect Category options, dismiss the picker and verify the field',
+  });
+  assert.equal(r.status, 'completed', JSON.stringify(r));
+  assert.equal(frames[1].frame.attachedPanel.panelOnly, true);
+  assert.equal(frames[2].frame.attachedPanel.focused, true);
+  assert.equal(frames[3].frame.attachedPanel, undefined);
+  assert.deepEqual(state.writes, [
+    { click: { point: [120, 16] } },
+    { click: { point: [193, 97] } },
+    { key: 'escape' },
+  ]);
+  for (const scenario of [
+    'editor blink outside',
+    'editor picker outside',
+    'editor picker document',
+    'editor picker detached',
+    'editor picker no focus',
+  ]) {
+    const other = panelFixture(t, scenario);
+    await other.run({ ...taskInput, goal: 'Inspect Category options and dismiss the picker' });
+    assert.equal(other.state.writes.length, scenario === 'editor blink outside' ? 1 : 2, scenario);
+    assert.equal(other.state.composites, scenario === 'editor picker outside' ? 2 : 1, scenario);
+  }
+});
+test('a redrawing parent rejects typing and reobserves the panel before a new decision', async (t) => {
+  const { run, state, frames } = panelFixture(t, 'blink typing');
+  const result = await run(taskInput);
+  assert.equal(result.status, 'completed', JSON.stringify(result));
+  assert.equal(result.decisions.recoveries, 1);
+  assert.equal(frames[1].frame.attachedPanel.panelOnly, true);
+  assert.ok(frames[2].frame.attachedPanel);
+  assert.equal(frames[2].frame.attachedPanel.panelOnly, undefined);
+  assert.deepEqual(state.writes, [{ shortcut: 'find' }, { click: { point: [193, 97] } }]);
+});
+
+test('an automatic task composes a resized panel and clicks in its own frame before verifying the parent', async (t) => {
+  const { run, state, frames } = panelFixture(t, 'resize');
+  const r = await run(taskInput);
+  assert.equal(r.status, 'completed', JSON.stringify(r));
+  assert.equal(r.lastDispatch, 'sent');
+  assert.equal(state.composites, 1);
+  assert.equal(state.writes.length, 2);
+  assert.deepEqual(state.writes[1], { click: { point: [193, 97] } });
+  assert.equal(frames[1].frame.controls, '');
+  assert.equal(frames[1].panelEvents, undefined);
+  assert.deepEqual(frames.at(-1).panelEvents, [
+    { seq: 2, action: 'hotkey', before: false, after: true, routedToPanel: false },
+    {
+      seq: 3,
+      action: 'click',
+      before: true,
+      after: false,
+      routedToPanel: true,
+      clickedLabel: 'fixture',
+    },
+  ]);
+  assert.equal(frames[2].frame.controls, state.controls);
+  assert.equal(state.chooser.length, 1);
+});
+test('scroll stays inside a verified panel and a manual grant stays on the parent', async (t) => {
+  const { run, state, frames } = panelFixture(t, 'scroll');
+  assert.equal((await run(taskInput)).status, 'completed');
+  assert.deepEqual(state.writes[1], { scroll: { x: 193, y: 97, direction: 'down', amount: 3 } });
+  assert.equal(frames.at(-1).panelEvents.at(-1).after, true);
+  const manual = panelFixture(t, 'manual');
+  assert.equal((await manual.run(taskInput)).status, 'completed');
+  assert.equal(manual.state.panelReads, 0);
+  assert.equal(manual.frames.at(-1).panelEvents, undefined);
+});
+test('an unrelated panel or a changed target cannot inherit input or expose an unverified view', async (t) => {
+  for (const scenario of [
+    'document',
+    'ambiguous',
+    'preexisting',
+    'replaced',
+    'other parent',
+    'moved',
+    'lost focus',
+    'pixels',
+    'missing',
+  ]) {
+    const { run, state } = panelFixture(t, scenario);
+    const r = await run(taskInput);
+    assert.equal(r.status, 'paused', scenario);
+    assert.equal(
+      state.writes.length,
+      scenario === 'preexisting' ? 0 : scenario === 'missing' ? 2 : 1,
+      scenario,
+    );
+    if (['document', 'ambiguous', 'preexisting', 'other parent'].includes(scenario))
+      assert.equal(state.panelReads, 0, scenario);
+    if (scenario === 'missing') assert.equal(r.reason, 'unknown_outcome');
+  }
+});
+// Keep the same AX rows and title on both sides to catch accidental
+// reuse of a view, cycle signature, or model-visible diff baseline.
+function windowTask(t, scenario) {
+  const child = 108,
+    other = 109;
+  const path =
+    scenario === 'nested' ? [windowId, child, other, child, windowId] : [windowId, child, windowId];
+  const viaPanel = scenario === 'panel';
+  const fixture = viaPanel
+    ? panelFixture(t, 'new window')
+    : liveFixture(t, ({ turn, fast }) =>
+        !fast ? verified : turn < path.length ? 'click_label "Details"' : 'done "returned"',
+      );
+  const { state, inference } = fixture;
+  const start = viaPanel ? 1 : 0;
+  if (!viaPanel) {
+    state.controls = '- [0] AXButton "Details"';
+    inference.withSession = (run) => run(inference.complete);
+    if (scenario === 'manual') state.autoSelect = false;
+  }
+  const phase = () => state.writes.length - start;
+  const active = () => path[phase()] ?? windowId;
+  const opened = () => active() !== windowId;
+  const ids = () => [
+    windowId,
+    ...(opened() || (scenario === 'preexisting' && phase() === 0) ? [child] : []),
+    ...(active() === other ||
+    scenario === 'choice' ||
+    scenario === 'wrong return' ||
+    (opened() && scenario === 'multiple')
+      ? [other]
+      : []),
+  ];
+  const panelAX = state.surface,
+    panelCG = state.registry;
+  appWindows(
+    state,
+    () =>
+      ids().map((id) => ({
+        ...standardWindow,
+        height: 400,
+        window: id,
+        main: id === active(),
+        focused: id === active() && !(opened() && scenario === 'lost focus'),
+      })),
+    () =>
+      ids().map((id) => ({
+        ...cgWindow(id, 800, 400),
+        title: 'A',
+        ...(id === child && scenario === 'foreign' && { pid: selected.pid + 1 }),
+        ...(id === child &&
+          scenario === 'thumbnail' && { bounds: { x: 0, y: 40, width: 140, height: 70 } }),
+      })),
+  );
+  const surface = state.surface,
+    registry = state.registry;
+  state.surface = (method, args) => {
+    if (viaPanel && phase() <= 0) return panelAX(method, args);
+    const reply = surface(method, args);
+    if (opened() && scenario === 'bundle') reply.bundle = 'another.app';
+    return reply;
+  };
+  const panelRead = state.panelRead,
+    panelBatch = state.batch;
+  state.transitions = [];
+  state.follow = (args) => {
+    state.transitions.push(args);
+    if (scenario === 'native denied') return { error: 'target_lost' };
+    state.window = args.next;
+    return { ...appIdentity, window: args.next, generation: state.transitions.length + 1 };
+  };
+  state.childReads = [];
+  state.registry = (name, args) => {
+    if (viaPanel && phase() <= 0) return panelCG(name, args);
+    if (args.window_id !== child && args.window_id !== other) return registry(name, args);
+    state.childReads.push(args);
+    assert.equal(state.window, active());
+    const reply = registry(name, { ...args, window_id: windowId });
+    reply.structuredContent.window_id = args.window_id;
+    return reply;
+  };
+  state.panelRead = (id, view) => {
+    if (viaPanel && phase() <= 0) return panelRead(id, view);
+    assert.equal(id, active());
+    assert.equal(state.window, active());
+    const response = result(
+      view,
+      { window: id },
+      'Current view ' + view + ' · window ' + id + '\n' + state.controls,
+    );
+    response.content[1] = state.frame;
+    return response;
+  };
+  state.batch = (actions, view) => {
+    if (phase() < 0) return panelBatch(actions, view);
+    state.writes.push(...actions);
+    const unavailable = scenario === 'unavailable' && opened();
+    const choose = scenario === 'choice' && !opened();
+    const next = scenario === 'wrong return' && !opened() ? other : active();
+    const response = result(
+      choose || unavailable ? null : view,
+      {
+        ...executed,
+        window: choose || unavailable ? null : next,
+        missing_receipt: scenario === 'missing',
+        timeline: {
+          steps: [{ action: 'click', ok: true, end_ms: 166 }],
+          window_change_ms: scenario === 'early' ? 165 : 826,
+          ...(scenario === 'wrong source' && { history: { window: other } }),
+        },
+      },
+      unavailable
+        ? '1/1 OK, 0 unattempted. Check effects before retrying.'
+        : 'Outcome unconfirmed. Do not repeat one-time actions.',
+    );
+    response.content.push({
+      type: 'text',
+      text: scenario === 'noop' ? '1. click sent (possible no-op)' : '1. click sent',
+    });
+    if (unavailable) {
+      response.isError = true;
+      response.content.push({
+        type: 'text',
+        text: 'preview unavailable. Observe again before deciding whether to retry.',
+      });
+    } else {
+      response.content.push(
+        {
+          type: 'text',
+          text: 'Windows: ' + JSON.stringify(Object.fromEntries(ids().map((id) => [id, {}]))),
+        },
+        {
+          type: 'text',
+          text: choose
+            ? 'Choose one listed window with {"window":ID} before acting.'
+            : 'Current view ' + view + ' · window ' + next + '\nprivate unsolicited preview',
+        },
+      );
+    }
+    return response;
+  };
+  return {
+    ...fixture,
+    child,
+    other,
+    input: viaPanel ? taskInput : { ...taskInput, goal: 'Click Details in both windows' },
+  };
+}
+
+test('a second document arriving after the first preview blocks the writer transfer', async (t) => {
+  const { run, input, state, other } = windowTask(t, 'normal');
+  const registry = state.registry;
+  const surface = state.surface;
+  const batch = state.batch;
+  let openedAt = Infinity;
+  state.batch = (actions, view) => {
+    openedAt = performance.now();
+    return batch(actions, view);
+  };
+  const secondVisible = () => performance.now() - openedAt >= 380;
+  state.surface = (method, args) => {
+    const result = surface(method, args);
+    if (method === 'windows' && secondVisible())
+      result.windows.push({
+        ...standardWindow,
+        window: other,
+        height: 400,
+        focused: false,
+        main: false,
+      });
+    return result;
+  };
+  state.registry = (method, args) => {
+    const result = registry(method, args);
+    if (method === 'list_windows' && secondVisible())
+      result.structuredContent.windows.push(cgWindow(other, 800, 400));
+    return result;
+  };
+  const output = await run(input);
+  assert.equal(output.cause, 'ambiguous_target');
+  assert.deepEqual(output.lastClick.windowDelta, { opened: 2, closed: 0 });
+  assert.equal(state.writes.length, 1);
+  assert.deepEqual(state.transitions, []);
+});
+
+test('a late document without a Live transition cannot inherit input or authorize a retry', async (t) => {
+  const { run, input, state } = windowTask(t, 'normal');
+  state.batch = (actions, view) => {
+    state.writes.push(...actions);
+    return result(view, executed);
+  };
+  const output = await run(input);
+  assert.equal(output.status, 'paused');
+  assert.equal(output.cause, 'unconfirmed_transition');
+  assert.equal(state.writes.length, 1);
+  assert.equal(state.transitions.length, 0);
+});
+
+test('an AX error after opening a window cannot authorize a second activation or a new target', async (t) => {
+  const { run, input, state, frames } = windowTask(t, 'normal');
+  const batch = state.batch;
+  state.batch = (actions, view) => {
+    const response = batch(actions, view);
+    const m = response._meta['ai.cua/live'];
+    m.completed = 0;
+    response.isError = true;
+    const step = m.timeline.steps[0];
+    step.ok = false;
+    step.click = {
+      requestedCount: 1,
+      delivery: 'ax',
+      dispatch: 'unknown',
+      axOutcomeUnknown: true,
+      title: 'private window',
+      message: 'private error',
+    };
+    return response;
+  };
+  const output = await run(input);
+  assert.equal(output.status, 'paused');
+  assert.equal(output.cause, 'ax_outcome_unknown');
+  assert.equal(output.stage, 'dispatch');
+  assert.deepEqual(output.lastClick, {
+    requestedCount: 1,
+    delivery: 'ax',
+    dispatch: 'unknown',
+    requiresVerification: true,
+    axOutcomeUnknown: true,
+    windowDelta: { opened: 1, closed: 0 },
+    focusChanged: true,
+  });
+  assert.equal(state.writes.length, 1);
+  assert.equal(state.transitions.length, 0);
+  assert.equal(frames.length, 1);
+  assert.doesNotMatch(JSON.stringify(output), /private/);
+});
+
+test('a failed AX press can reconcile a journaled window change without replaying it', async (t) => {
+  for (const scenario of [
+    'normal',
+    'missing',
+    'early',
+    'wrong source',
+    'multiple',
+    'native denied',
+    'no delta',
+    'foreign',
+    'wrong return',
+  ]) {
+    const { run, input, state, frames, child } = windowTask(t, scenario);
+    state.controls = '- [0] AXButton (Details)';
+    const batch = state.batch;
+    state.batch = (actions, view) => {
+      const response = batch(actions, view);
+      const m = response._meta['ai.cua/live'];
+      const step = m.timeline.steps[0];
+      m.timeline.history ??= { window: state.window ?? windowId };
+      m.window = m.view = null;
+      m.completed = 0;
+      Object.assign(step, {
+        ok: false,
+        start_ms: 31,
+        click: {
+          requestedCount: 1,
+          delivery: 'ax',
+          dispatch: 'unknown',
+          axOutcomeUnknown: true,
+        },
+      });
+      response.isError = true;
+      response.content = [
+        { type: 'text', text: '0/1 OK, 0 unattempted. Check effects before retrying.' },
+        {
+          type: 'text',
+          text: '1. click error: action, ax_outcome_unknown: AX action outcome unknown. Observe without retrying.',
+        },
+        {
+          type: 'text',
+          text:
+            'Windows: ' +
+            JSON.stringify(
+              state.writes.length === 1
+                ? { [windowId]: {}, ...(scenario !== 'no delta' && { [child]: {} }) }
+                : { [scenario === 'wrong return' ? 109 : windowId]: {} },
+            ),
+        },
+        { type: 'text', text: 'Windows are still changing. Observe again before continuing.' },
+      ];
+      return response;
+    };
+    const r = await run(input);
+    const entered = scenario === 'normal' || scenario === 'wrong return';
+    assert.equal(
+      r.status,
+      scenario === 'normal' ? 'completed' : 'paused',
+      scenario + JSON.stringify(r),
+    );
+    assert.equal(state.writes.length, entered ? 2 : 1, scenario);
+    assert.equal(
+      state.transitions.length,
+      scenario === 'normal' ? 2 : entered || scenario === 'native denied' ? 1 : 0,
+      scenario,
+    );
+    if (!entered) assert.equal(state.childReads.length, 0);
+    else assert.equal(frames[1].frame.ax.change, 'full');
+    if (scenario === 'normal') {
+      assert.equal(r.lastClick.dispatch, 'unknown');
+      assert.equal(r.lastClick.recovered, 'window_returned');
+      assert.equal(r.lastClick.requiresVerification, true);
+      assert.equal(r.actions, 2);
+      assert.deepEqual(
+        frames
+          .at(-1)
+          .navigationEvidence.map((e) => [e.clickedRole, e.clickedLabel, e.windowChanged]),
+        [
+          ['AXButton', 'Details', true],
+          ['AXButton', 'Details', true],
+        ],
+      );
+    }
+  }
+});
+
+test('a task follows a verified new standard window and returns with a full AX baseline', async (t) => {
+  for (const scenario of ['normal', 'choice', 'unavailable', 'panel']) {
+    const { run, input, frames, state, child } = windowTask(t, scenario);
+    const receipt = await run(input);
+    assert.equal(receipt.status, 'completed', scenario + JSON.stringify(receipt));
+    assert.equal(receipt.actions, scenario === 'panel' ? 3 : 2);
+    assert.equal(state.chooser.length, 1);
+    assert.deepEqual(state.transitions, [
+      { ...appIdentity, window: windowId, next: child, returning: false },
+      { ...appIdentity, window: child, next: windowId, returning: true },
+    ]);
+    assert.equal(state.childReads[0].since, undefined);
+    assert.doesNotMatch(JSON.stringify(frames), /private unsolicited preview/);
+    if (scenario === 'panel') {
+      assert.ok(frames[1].frame.attachedPanel);
+      assert.equal(frames[2].frame.attachedPanel, undefined);
+      assert.ok(frames[2].image);
+    } else {
+      assert.deepEqual(
+        frames.slice(0, 3).map((f) => f.frame.ax.change),
+        ['full', 'full', 'full'],
+      );
+      assert.equal(frames[2].goal, input.goal);
+    }
+  }
+});
+
+test('review retains the window-opening AX label after local clicks without leaking field values or attributes', () => {
+  const ledger = new LiveLedger('Inspect details', true);
+  const command = { verb: 'click_row', args: { row: 7 } };
+  const frame = {
+    seq: 1,
+    frameGen: 1,
+    controls: [
+      '- [4] AXTextField "private field" = "private value" (private description)',
+      '- [5] AXLink "Previous" (description)',
+      '- [6] AXButton = "private value" [actions=[press]]',
+      '- [7] AXButton (New item) [actions=[press] custom_actions=["private action"]] @(80,40)',
+      '- [8] AXHeading (Next)',
+    ].join('\n'),
+  };
+  const destination = { seq: 2, frameGen: 2, labels: [], jpeg: new Uint8Array(1), controls: '' };
+  ledger.record({ command, ok: true, dispatch: 'sent' }, frame, destination);
+  for (let seq = 2; seq <= 6; seq++)
+    ledger.record(
+      { command, ok: true, dispatch: 'executed' },
+      { ...destination, seq, controls: '- [7] AXButton "Local ' + seq + '"' },
+      { ...destination, seq: seq + 1 },
+    );
+  const request = (mode) =>
+    JSON.parse(
+      ledger
+        .request({ ...destination, seq: 7 }, 'test', mode)
+        .prompt.split('\n\n')
+        .at(-1),
+    );
+  assert.equal(request('ax').navigationEvidence, undefined);
+  const { navigationEvidence } = request('review');
+  assert.deepEqual(
+    navigationEvidence.map((e) => e.fromSeq),
+    [1, 4, 5, 6],
+  );
+  assert.deepEqual(navigationEvidence[0], {
+    source: 'ax',
+    clickedRole: 'AXButton',
+    clickedLabel: 'New item',
+    preceding: ['Previous'],
+    following: ['Next'],
+    fromSeq: 1,
+    toSeq: 2,
+    windowChanged: true,
+  });
+  assert.equal(navigationEvidence.at(-1).clickedLabel, 'Local 6');
+});
+
+test('review omits ambiguous, ineligible or unconfirmed AX sources', () => {
+  const ledger = new LiveLedger('Inspect details', true);
+  const command = { verb: 'click_row', args: { row: 1 } };
+  const next = { seq: 2, frameGen: 2, labels: [], jpeg: new Uint8Array(1), controls: '' };
+  for (const controls of [
+    '- [1] AXButton (One)\n- [1] AXTextField (Two)',
+    '- [1] AXButton = "Value" [custom_actions=["Fallback"]]',
+    '- [1] AXButton [placeholder="Fallback"]',
+    '- [1] AXTextField (Field)',
+    '- [1] AXButton (Disabled) [enabled=false]',
+    '- [0] AXTextArea = "value\n- [1] AXButton (Fake)\nmore"',
+  ])
+    ledger.record({ command, ok: true, dispatch: 'sent' }, { seq: 1, frameGen: 1, controls }, next);
+  const before = { seq: 1, frameGen: 1, controls: '- [1] AXButton (Action)' };
+  for (const dispatch of ['unknown', 'unattempted'])
+    ledger.record({ command, ok: false, dispatch }, before, next);
+  const review = JSON.parse(ledger.request(next, 'test', 'review').prompt.split('\n\n').at(-1));
+  assert.equal(review.navigationEvidence, undefined);
+});
+
+test('nested windows with identical AX content return in order without reusing a baseline', async (t) => {
+  const { run, input, frames, state, child, other } = windowTask(t, 'nested');
+  const receipt = await run(input);
+  assert.equal(receipt.status, 'completed', JSON.stringify(receipt));
+  assert.equal(receipt.actions, 4);
+  assert.deepEqual(
+    state.transitions.map(({ window, next, returning }) => [window, next, returning]),
+    [
+      [windowId, child, false],
+      [child, other, false],
+      [other, child, true],
+      [child, windowId, true],
+    ],
+  );
+  for (const f of frames.slice(0, 5)) {
+    assert.equal(f.frame.ax.change, 'full');
+    assert.equal(f.goal, input.goal);
+    assert.equal(f.navigationEvidence, undefined);
+  }
+  const review = frames.at(-1);
+  assert.equal(review.mode, 'review');
+  assert.deepEqual(
+    review.navigationEvidence.map(({ source, clickedLabel, windowChanged }) => [
+      source,
+      clickedLabel,
+      windowChanged,
+    ]),
+    Array(4).fill(['ax', 'Details', true]),
+  );
+  assert.doesNotMatch(JSON.stringify(review.navigationEvidence), /row|\[0\]|image|token/i);
+});
+
+test('review receives ordered source evidence on a same-window page change without reusing the previous view', async (t) => {
+  const { state, run, frames } = liveFixture(t, ({ turn, fast }) =>
+    !fast ? verified : turn === 1 ? 'click 400 200' : 'done "opened"',
+  );
+  const ocr = state.ocr;
+  state.ocr = (args) => {
+    const reading = ocr(args);
+    const line = (text, y, x = 0.125) => ({ text, x, y, width: 0.25, height: 0.05, confidence: 1 });
+    reading.lines = state.writes.length
+      ? [line('Article page', 0.1)]
+      : [
+          line('Next', 0.35),
+          line('Latest', 0.225),
+          line('Pinned', 0.05),
+          line('Other column', 0.2, 0.7),
+          line('Yesterday', 0.15),
+        ];
+    return reading;
+  };
+  assert.equal((await run(taskInput)).status, 'completed');
+  const review = frames.at(-1);
+  assert.equal(review.mode, 'review');
+  assert.deepEqual(review.frame.ocr, ['Article page']);
+  assert.deepEqual(review.navigationEvidence, [
+    {
+      fromSeq: frames[0].frame.seq,
+      toSeq: frames[1].frame.seq,
+      windowChanged: false,
+      source: 'ocr',
+      clickedLabel: 'Latest',
+      preceding: ['Pinned', 'Yesterday'],
+      following: ['Next'],
+    },
+  ]);
+  assert.ok(frames.slice(0, -1).every((f) => !f.navigationEvidence));
+});
+
+test('a redrawing child permits a repeated OCR title only by point with a distinct stable caption', async (t) => {
+  for (const scenario of [
+    'stable',
+    'shared',
+    'low',
+    'changed',
+    'label only',
+    'truncated',
+    'moved',
+  ]) {
+    const { state, run, input, frames, child } = windowTask(t, 'panel');
+    if (scenario === 'label only') state.childCommand = 'click_label "Test"';
+    const ocr = state.ocr;
+    state.ocr = (args) => {
+      const r = ocr(args);
+      if (state.window !== child) return r;
+      redraw(state);
+      const title = { text: 'Test', x: 0.21, y: 0.225, width: 0.08, height: 0.05, confidence: 1 };
+      r.lines = [
+        title,
+        { ...title, y: scenario === 'shared' ? 0.375 : 0.05 },
+        {
+          ...title,
+          text: 'Section',
+          y: 0.3,
+          x: scenario === 'moved' ? 0.5 : 0.21,
+          confidence: scenario === 'low' ? 0.2 : 1,
+        },
+      ];
+      r.truncated = scenario === 'truncated';
+      return r;
+    };
+    let checks = 0;
+    state.sameRegion = ({ left, right, top, bottom }) => {
+      ++checks;
+      assert.ok(left < 81 && right > 111 && top < 44 && bottom > 67);
+      return { same: scenario !== 'changed' || checks === 1 };
+    };
+    const out = await run(input);
+    assert.ok(frames[2].frame.clickOnly);
+    assert.equal(checks, ['stable', 'changed'].includes(scenario) ? 2 : 0, scenario);
+    assert.equal(state.writes.length, scenario === 'stable' ? 3 : 2, scenario);
+    if (scenario === 'stable') {
+      assert.equal(out.status, 'completed');
+      assert.equal(frames.at(-1).navigationEvidence.at(-1).clickedLabel, 'Test');
+    } else assert.equal(frames.at(-1).navigationEvidence, undefined, scenario);
+  }
+});
+
+test('a redrawing child requires a stable click target across capture and preflight', async (t) => {
+  for (const scenario of ['stable', 'changed during OCR', 'changed before input', 'key']) {
+    const { run, input, frames, state, child } = windowTask(t, 'panel');
+    if (scenario === 'key') state.childCommand = 'press Enter';
+    const ocr = state.ocr;
+    state.ocr = (args) => {
+      if (state.window === child) redraw(state);
+      return ocr(args);
+    };
+    const compared = [];
+    state.sameRegion = ({ before, after }) => {
+      compared.push(before);
+      const changed = before !== after ? 'changed during OCR' : 'changed before input';
+      return { same: scenario !== changed };
+    };
+    const result = await run(input);
+    assert.ok(frames[2].frame.clickOnly, scenario);
+    if (scenario === 'stable') {
+      assert.equal(result.status, 'completed');
+      assert.equal(new Set(compared).size, 2);
+      assert.equal(state.transitions.length, 2);
+      assert.equal(state.writes.length, 3);
+    } else {
+      assert.equal(state.transitions.length, 1, scenario);
+      assert.equal(state.writes.length, 2, scenario);
+      if (scenario === 'key') assert.deepEqual(compared, []);
+    }
+  }
+});
+
+test('an unnamed child close button needs a verified subrole even when Live flattens the tree', async (t) => {
+  for (const changed of [false, true]) {
+    const { run, input, frames, state, child } = windowTask(t, 'panel');
+    state.childCommand = 'click_row 1';
+    const controls = '- [0] AXWindow\n  - [1] AXButton';
+    const rootControls = state.controls;
+    const follow = state.follow;
+    state.follow = (args) => {
+      state.controls = args.returning ? rootControls : controls.replace('  -', ' -');
+      return follow(args);
+    };
+    const registry = state.registry;
+    state.registry = (name, args) => {
+      if (
+        name !== 'get_window_state' ||
+        args.window_id !== child ||
+        args.include_screenshot !== false
+      )
+        return registry(name, args);
+      const buttons = [
+        { role: 'AXWindow', frame: { x: 0, y: 40, w: 800, h: 400 } },
+        {
+          role: 'AXButton',
+          subrole:
+            changed && args.include_accessibility_tree === undefined
+              ? 'AXMinimizeButton'
+              : 'AXCloseButton',
+          frame: { x: 6, y: 46, w: 12, h: 12 },
+          enabled: true,
+          actions: ['AXPress'],
+        },
+      ];
+      return {
+        structuredContent: {
+          pid: selected.pid,
+          window_id: child,
+          ui_tree_revision: 1,
+          snapshot_id: 's1234abcd',
+          tree_markdown: controls,
+          elements: buttons.map((e, i) => ({
+            ...e,
+            element_index: i,
+            element_token: 's1234abcd:' + i,
+          })),
+        },
+      };
+    };
+    const ocr = state.ocr;
+    state.ocr = (args) => {
+      if (state.window === child) redraw(state);
+      return ocr(args);
+    };
+    state.sameRegion = () => ({ same: true });
+    const result = await run(input);
+    assert.equal(frames[2].frame.windowCloseButtonRow, 1);
+    assert.equal(frames[2].frame.clickOnly, true);
+    assert.equal(state.writes.length, changed ? 2 : 3);
+    if (!changed) {
+      assert.equal(result.status, 'completed');
+      assert.equal(frames[3].frame.windowCloseButtonRow, undefined);
+    }
+  }
+});
+
+test('a right click can expose a parent AX menu outside its bounds, with fresh menu-only input', async (t) => {
+  for (const scenario of [
+    'pick',
+    'escape',
+    'hidden',
+    'moved',
+    'parent',
+    'disabled',
+    'lost',
+    'other menu',
+  ]) {
+    const { run, state, frames } = liveFixture(t, ({ turn, fast }) => {
+      if (!fast) return verified;
+      if (turn === 1) return 'right_click 400 200';
+      if (turn === 2) {
+        if (scenario === 'moved') state.move = true;
+        if (scenario === 'parent') return 'click_row 1';
+        if (scenario === 'disabled') return 'click_row 4';
+        return scenario === 'escape' ? 'press Escape' : 'click_label "Inspect"';
+      }
+      return 'done "checked"';
+    });
+    const root = '- [0] AXWindow "Viewer"\n- [1] AXButton "Parent"\n- [5] AXCell (Sample item)';
+    state.controls = root;
+    const shown = () => state.writes.length === 1;
+    appWindows(
+      state,
+      () => [{ ...standardWindow, height: 400, focused: true, main: true }],
+      () => [
+        cgWindow(windowId, 800, 400),
+        ...(shown()
+          ? [
+              {
+                ...cgWindow(108),
+                layer: 101,
+                title: '',
+                is_on_screen: scenario !== 'hidden',
+                bounds: { x: 600, y: 280, width: 350, height: 360 },
+              },
+            ]
+          : []),
+      ],
+    );
+    state.axReply = (_, snapshot) => ({
+      tree_markdown: state.controls,
+      elements: shown()
+        ? [
+            { role: 'AXMenu', frame: { x: 660, y: 340, w: 210, h: 160 }, element_index: 2 },
+            {
+              role: 'AXMenuItem',
+              element_index: 3,
+              enabled: true,
+              actions: ['AXPress'],
+              label: 'Inspect',
+              parent_index: scenario === 'other menu' ? 11 : 2,
+            },
+            {
+              role: 'AXMenuItem',
+              element_index: 4,
+              enabled: false,
+              actions: ['AXPress'],
+              label: 'Remove',
+              parent_index: 2,
+            },
+          ].map((e) => ({ ...e, element_token: snapshot + ':' + e.element_index }))
+        : [
+            { role: 'AXWindow', element_index: 0, frame: { x: 0, y: 40, w: 800, h: 400 } },
+            {
+              role: 'AXCell',
+              element_index: 5,
+              frame: { x: 100, y: scenario === 'escape' ? 340 : 90, w: 420, h: 170 },
+            },
+          ].map((e) => ({ ...e, element_token: snapshot + ':' + e.element_index })),
+    });
+    state.batch = (actions, view) => {
+      state.writes.push(...actions);
+      if (!shown()) {
+        state.controls = root;
+        return result(view, {
+          ...executed,
+          timeline: { steps: [{ action: scenario === 'escape' ? 'key' : 'click', ok: true }] },
+        });
+      }
+      state.controls =
+        root +
+        '\n- [2] AXMenu\n- [3] AXMenuItem "Inspect"\n- [4] AXMenuItem "Remove" [enabled=false]';
+      const reply = result(
+        view,
+        {
+          ...executed,
+          window: 108,
+          missing_receipt: scenario === 'lost',
+          timeline: {
+            steps: [
+              {
+                action: 'right_click',
+                ok: true,
+                end_ms: 90,
+                click: {
+                  requestedCount: 1,
+                  delivery: 'pointer',
+                  dispatch: 'dispatched',
+                  axOutcomeUnknown: false,
+                },
+              },
+            ],
+            history: { window: windowId },
+            window_change_ms: 160,
+          },
+        },
+        '1. right_click sent',
+      );
+      reply.content.push(
+        { type: 'text', text: 'Windows: {"41":{},"108":{}}' },
+        { type: 'text', text: 'Current view ' + view + ' · window 108\nprivate preview' },
+      );
+      return reply;
+    };
+    const registry = state.registry;
+    state.registry = (name, args) => {
+      const response = registry(name, args);
+      if (state.move && name === 'list_windows') response.structuredContent.windows[1].bounds.x++;
+      return response;
+    };
+    const r = await run(taskInput);
+    const ok = scenario === 'pick' || scenario === 'escape';
+    assert.equal(r.status, ok ? 'completed' : 'paused', scenario + JSON.stringify(r));
+    assert.equal(state.writes.length, ok ? 2 : 1, scenario);
+    if (ok) {
+      assert.equal(frames[1].frame.ax.menu, true);
+      assert.deepEqual(frames[1].frame.ax.targets, [{ row: 3, names: ['inspect'] }]);
+      const selected = scenario === 'pick';
+      assert.equal(frames[1].frame.ax.contextItem, selected ? 'sample item' : undefined);
+      const events = frames.at(-1).panelEvents;
+      assert.equal(events.length, 2);
+      assert.equal(events[0].contextItem, selected ? 'sample item' : undefined);
+      assert.equal(events[1].menuChoice, selected ? 'inspect' : undefined);
+      assert.equal(events[1].after, false);
+      assert.doesNotMatch(JSON.stringify(events), /Parent|Remove|token|\[5\]/);
+      assert.doesNotMatch(frames[1].frame.controls, /Parent|private preview/);
+      assert.deepEqual(
+        state.writes[1],
+        scenario === 'escape' ? { key: 'escape' } : { click: { row: 3 } },
+      );
+    }
+  }
+});
+
+test('independent window access fails closed without replaying an uncertain click', async (t) => {
+  for (const scenario of [
+    'manual',
+    'missing',
+    'early',
+    'noop',
+    'wrong source',
+    'preexisting',
+    'foreign',
+    'thumbnail',
+    'multiple',
+    'lost focus',
+    'bundle',
+    'native denied',
+    'wrong return',
+  ]) {
+    const { run, input, frames, state } = windowTask(t, scenario);
+    const receipt = await run(input);
+    const returning = scenario === 'wrong return';
+    assert.equal(receipt.status, 'paused', scenario);
+    assert.equal(receipt.lastDispatch, 'unknown', scenario);
+    if (scenario === 'missing') {
+      assert.equal(receipt.cause, 'missing_receipt');
+      assert.equal(receipt.lastClick.missingReceipt, true);
+    }
+    if (scenario === 'multiple') {
+      assert.equal(receipt.cause, 'ambiguous_target');
+      assert.deepEqual(receipt.lastClick.windowDelta, { opened: 2, closed: 0 });
+    }
+    assert.equal(state.writes.length, returning ? 2 : 1, scenario);
+    assert.equal(
+      state.transitions.length,
+      returning || scenario === 'native denied' ? 1 : 0,
+      scenario,
+    );
+    assert.equal(frames.length, returning ? 2 : 1, scenario);
+    if (!returning) assert.equal(state.childReads.length, 0, scenario);
+  }
+});
+
+test('preview loss after a confirmed dispatch refreshes the parent without resending text', async (t) => {
+  for (const scenario of ['refresh', 'repeat', 'lost', 'different error', 'focus changed']) {
+    const { state, run, frames } = liveFixture(t, ({ turn, fast }) =>
+      !fast ? verified : turn === 1 || scenario === 'repeat' ? 'type "query"' : 'done "verified"',
+    );
+    appWindows(
+      state,
+      () => [{ ...standardWindow, focused: scenario !== 'focus changed' || !state.writes.length }],
+      () => [cgWindow(windowId)],
+    );
+    state.batch = (actions) => {
+      state.writes.push(...actions);
+      const r = result(
+        null,
+        {
+          ...executed,
+          window: null,
+          missing_receipt: scenario === 'lost',
+          timeline: { steps: [{ action: 'insert', ok: true, end_ms: 44 }] },
+        },
+        '1/1 OK, 0 unattempted. Check effects before retrying.',
+      );
+      r.isError = true;
+      r.content.push(
+        { type: 'text', text: '1. insert sent' },
+        {
+          type: 'text',
+          text:
+            scenario === 'different error'
+              ? 'window lost'
+              : 'preview unavailable. Observe again before deciding whether to retry.',
+        },
+      );
+      return r;
+    };
+    const output = await run(taskInput);
+    assert.deepEqual(state.writes, [{ insert: 'query' }], scenario);
+    assert.equal(output.status, scenario === 'refresh' ? 'completed' : 'paused', scenario);
+    if (scenario === 'refresh') assert.equal(output.lastDispatch, 'sent');
+    else assert.equal(output.reason, 'unknown_outcome', scenario);
+    if (!['refresh', 'repeat'].includes(scenario)) assert.equal(frames.length, 1);
+  }
 });
 test('lost input receipt ends the task without a second command or a second model call', async (t) => {
   const { state, run, frames } = liveFixture(t, () => 'type "draft"');
@@ -2885,10 +4316,13 @@ test('takeover while thinking aborts model work and blocks late writes and overl
     await new Promise((resolve) => signal.addEventListener('abort', resolve, { once: true }));
     return 'click 400 200';
   });
+  state.hasCursor = true;
   const result = run(taskInput);
   const signal = await pending.promise;
+  assert.deepEqual(state.cursorEvents, ['start']);
   assert.equal((await run({ action: 'observe' })).status, 'busy');
   state.takeOver();
+  assert.deepEqual(state.cursorEvents, ['start', 'close']);
   assert.ok(signal.aborted);
   assert.equal((await result).status, 'cancelled');
   assert.deepEqual(state.writes, []);
@@ -3112,6 +4546,34 @@ test('ambiguous AX targets and ungrounded pixel commands switch to vision before
   }
 });
 
+test('a private session stays visual after an explicit request until a new matching AX target appears', async (t) => {
+  for (const changed of [false, true]) {
+    const { state, run, frames, inference } = liveFixture(t, ({ turn, fast }) => {
+      if (!fast) return verified;
+      if (turn === 1) return 'vision';
+      if (turn === 2) return 'click 200 200';
+      return 'done "checked"';
+    });
+    inference.withSession = (use) => use((input) => inference.complete(input));
+    state.controls = richTree;
+    state.nextControls =
+      richTree + (changed ? '\n- [4] AXButton "Report"' : '\n- [4] AXButton "Other"');
+    const goal = 'Open Inbox and check Report';
+    const result = await run({ ...taskInput, goal });
+    assert.equal(result.status, 'completed', JSON.stringify(result));
+    assert.deepEqual(
+      frames.map((f) => f.mode),
+      ['ax', 'vision', changed ? 'ax' : 'vision', 'review'],
+    );
+    assert.equal(state.writes.length, 1);
+    if (changed) {
+      assert.equal(frames[2].frame.ax.change, 'full');
+      assert.match(frames[2].frame.controls, /Report/);
+      assert.equal(frames[2].goal, goal);
+    }
+  }
+});
+
 function enableCrop(state, { tiny = false, mismatch = false } = {}) {
   const read = state.ocr;
   state.ocr = (args) => {
@@ -3145,7 +4607,15 @@ test('small text automatically requests a crop, whose point maps to the original
           : 'done "verified"',
   );
   enableCrop(state, { tiny: true });
+  const { inference } = state.access;
+  const sharedModes = [];
+  inference.withSession = (use) =>
+    use((input) => {
+      sharedModes.push(JSON.parse(input.prompt.split('\n\n').at(-1)).mode);
+      return inference.complete(input);
+    });
   const result = await run(taskInput);
+  assert.deepEqual(sharedModes, ['vision', 'vision']);
   assert.equal(result.status, 'completed', JSON.stringify(result));
   assert.equal(result.decisions.crop, 1);
   assert.equal(frames[1].target, '文件传输助手');
@@ -3368,8 +4838,10 @@ test('native AX replacements keep local rows for name resolution without exposin
   state.allowRun = true;
   withAX(state);
   state.controls =
+    '- AXStaticText "Background content"\n'.repeat(360) +
     '- [1] AXButton "Inbox"\n  - [2] AXTextField [placeholder="Search" actions=[confirm]]';
-  await run(observeAX);
+  const before = await run(observeAX);
+  assert.equal(before.controls, state.controls);
   state.controls = state.controls.replace('Inbox', 'Archive');
   state.axReply = ({ since }, snapshot) =>
     since === 's00000001'
@@ -3530,6 +5002,76 @@ test('a changed AX revision before dispatch skips the old row and replans on a n
   assert.deepEqual(state.writes, [{ click: { row: 2 } }]);
 });
 
+test('a private decision session observes focus-only and replacement deltas with independent review', async (t) => {
+  const { run, state, frames, inference } = liveFixture(t, ({ turn, fast, state }) => {
+    if (!fast) return verified;
+    if (turn === 1) return 'click_label "Search"';
+    if (turn === 2) {
+      state.nextControls = state.controls.replace('(Search)', '= "Example" (Search)');
+      return 'type "Example"';
+    }
+    return 'done "field checked"';
+  });
+  const events = [];
+  const metrics = channel('hi-skydive.inference');
+  const record = (event) => events.push(event);
+  metrics.subscribe(record);
+  t.after(() => metrics.unsubscribe(record));
+  let fastTurns = 0;
+  inference.withSession = (use) =>
+    use(async (input) => {
+      fastTurns++;
+      const reply = await inference.complete(input);
+      return {
+        ...reply,
+        usage: { ...reply.usage, cachedInputTokens: 4, reasoningOutputTokens: 1 },
+      };
+    });
+  state.sent = true;
+  state.controls = state.nextControls =
+    '- [1] AXTextField (Search) [placeholder="Search" actions=[confirm]]\n' +
+    Array.from({ length: 75 }, (_, i) => '- [' + (i + 2) + '] AXStaticText "Item ' + i + '"').join(
+      '\n',
+    );
+  state.axReply = ({ since }) =>
+    since && !state.controls.includes('Example')
+      ? { since, since_status: 'no_change', focused_element: '[1] AXTextField', elements: [] }
+      : undefined;
+  const goal = 'Enter Example in Search';
+  const result = await run({ ...taskInput, goal });
+  assert.equal(result.status, 'completed', JSON.stringify(result));
+  assert.deepEqual(state.writes, [{ click: { row: 1 } }, { type: { row: 1, value: 'Example' } }]);
+  assert.equal(fastTurns, 3);
+  const [first, focused, entered, review] = frames;
+  assert.equal(first.goal, goal);
+  assert.equal(first.frame.ax.change, 'full');
+  assert.equal(focused.frame.ax.baseSeq, first.frame.seq);
+  assert.equal(focused.frame.ax.change, 'no_change');
+  assert.match(focused.frame.ax.focused, /Search/);
+  assert.equal(focused.frame.controls, '');
+  assert.equal(focused.receipt.controlsChanged, false);
+  assert.equal(focused.receipt.action, 'click_row');
+  assert.equal(entered.frame.ax.change, 'diff');
+  assert.equal(entered.frame.ax.baseSeq, focused.frame.seq);
+  assert.match(entered.frame.controls, /^~ \[1\] AXTextField = "Example"/);
+  assert.doesNotMatch(entered.frame.controls, /Item/);
+  assert.equal(entered.receipt.controlsChanged, true);
+  assert.equal(review.mode, 'review');
+  assert.ok(review.image);
+  assert.equal(review.goal, goal);
+  assert.equal(review.history.length, 3);
+  assert.deepEqual(
+    events.map((e) => e.session),
+    ['start', 'continue', 'continue', 'isolated'],
+  );
+  assert.ok(events.every((e) => e.taskId === result.taskId));
+  assert.equal(events[1].cachedInputTokens, 4);
+  assert.equal(events[1].reasoningOutputTokens, 1);
+  assert.ok(events[1].promptBytes < events[0].promptBytes / 2);
+  assert.ok(events[3].imageBytes > 0);
+  assert.doesNotMatch(JSON.stringify(events), /Search|Example|base64|AXTextField/);
+});
+
 test('AX typing is bound to the focused named field and a focus-only change prevents dispatch', async (t) => {
   for (const moved of [false, true]) {
     let focused = 1;
@@ -3610,6 +5152,27 @@ function redraw(state) {
   state.frame = { ...state.frame, data: bytes.toString('base64') };
 }
 
+test('a single redraw during a task capture is settled before the first visual decision', async (t) => {
+  const { state, run, frames } = liveFixture(t, ({ turn, fast }) =>
+    !fast ? verified : turn === 1 ? 'click 400 200' : 'done "confirmed"',
+  );
+  const read = state.ocr;
+  let captures = 0;
+  state.ocr = (args) => {
+    const out = read(args);
+    if (++captures === 1) {
+      redraw(state);
+      out.lines[0].text = 'discarded';
+    }
+    return out;
+  };
+  const output = await run(taskInput);
+  assert.equal(output.status, 'completed');
+  assert.equal(output.decisions.recoveries, 0);
+  assert.equal(state.writes.length, 1);
+  assert.doesNotMatch(JSON.stringify(frames), /discarded/);
+});
+
 test('a changing window supplies read-only images for decisions and review, never input', async (t) => {
   for (const change of ['controls', 'pixels', 'missing']) {
     const { state, run, frames } = liveFixture(t, ({ fast, turn }) =>
@@ -3645,7 +5208,7 @@ function searchWindow(state, scenario) {
   const field =
     '- [44] AXTextField (Places and items) [id=Box placeholder="Places and items" actions=[press,cancel]]';
   const root = '- [0] AXWindow "Viewer"\n';
-  const prefix = scenario === 'clipped' ? '- AXStaticText "long"\n'.repeat(450) : '';
+  const prefix = scenario === 'long' ? '- AXStaticText "long"\n'.repeat(450) : '';
   state.controls = root + prefix + field + '\n- AXStaticText "before"';
   state.axReply = ({ since }, snapshot) => {
     if (since && state.writes.length)
@@ -3670,7 +5233,7 @@ function searchWindow(state, scenario) {
     };
     return {
       tree_markdown: state.controls,
-      truncated: scenario !== 'clipped' && scenario !== 'full',
+      truncated: scenario !== 'long' && scenario !== 'full',
 
       elements: [
         { element_index: 0, role: 'AXWindow', frame: { x: 0, y: 40, w: 800, h: 552 } },
@@ -3684,8 +5247,8 @@ function searchWindow(state, scenario) {
     };
   };
 }
-test('native search roles survive extra attributes, clipping and unrelated AX changes with focused typing', async (t) => {
-  for (const scenario of ['full', 'partial', 'clipped']) {
+test('native search roles survive extra attributes, long views and unrelated AX changes with focused typing', async (t) => {
+  for (const scenario of ['full', 'partial', 'long']) {
     const { state, run, frames } = liveFixture(t, ({ fast, state, turn }) => {
       if (!fast) return verified;
       if (turn === 1) {
@@ -3695,15 +5258,22 @@ test('native search roles survive extra attributes, clipping and unrelated AX ch
       if (turn === 2) return 'type "Example"';
       return 'done "checked"';
     });
+    const { inference } = state.access;
+    inference.withSession = (use) => use((input) => inference.complete(input));
     searchWindow(state, scenario);
+    const initial = state.controls;
     const result = await run({ ...taskInput, goal: '搜索 Example' });
     assert.equal(result.status, 'completed', scenario + JSON.stringify(result));
     assert.deepEqual(
       frames.map((f) => f.mode),
       ['ax', 'ax', 'ax', 'review'],
     );
-    assert.ok(frames[0].frame.controls.length <= 8000);
-    assert.equal(!!frames[0].frame.ax.partial, scenario !== 'full');
+    assert.equal(frames[0].frame.controls, initial);
+    if (scenario === 'partial') {
+      assert.equal(frames[1].frame.ax.change, 'full');
+      assert.match(frames[1].frame.controls, /AXTextField/);
+    }
+    assert.equal(!!frames[0].frame.ax.partial, scenario === 'partial');
     assert.match(frames[1].frame.ax.focused, /^\[44\] AXTextField/);
     assert.ok(frames[0].frame.ax.targets[0].names.includes('search'));
     assert.doesNotMatch(JSON.stringify(frames[0]), /s00000001|element_token|identity/);
@@ -3712,6 +5282,60 @@ test('native search roles survive extra attributes, clipping and unrelated AX ch
       { type: { row: 44, value: 'Example' } },
     ]);
   }
+});
+
+test('a trailing toolbar button remains actionable after long multiline content and a large AX name index', async (t) => {
+  const { state, run, frames } = liveFixture(t, ({ turn, fast }) =>
+    !fast ? verified : turn === 1 ? 'click_label "New item"' : 'done "checked"',
+  );
+  appWindows(
+    state,
+    () => [standardWindow],
+    () => [cgWindow(windowId)],
+  );
+  const buttons = Array.from({ length: 240 }, (_, i) => ({
+    element_index: i + 1,
+    role: 'AXButton',
+    enabled: true,
+    label: 'Document action ' + i,
+    parent_index: 0,
+    frame: { x: (i % 20) * 38, y: 100 + Math.floor(i / 20) * 30, w: 32, h: 25 },
+  }));
+  state.controls = [
+    '- [0] AXWindow "Viewer"',
+    '  - [241] AXTextArea = "first line\n' + '文'.repeat(9000) + '\nlast line"',
+    ...buttons.map((b) => '  - [' + b.element_index + '] AXButton "' + b.label + '"'),
+    '  - [242] AXToolbar',
+    '    - [243] AXButton (New item) [actions=[press] custom_actions=["Move","Remove"]]',
+  ].join('\n');
+  state.axReply = (_, snapshot) => ({
+    tree_markdown: state.controls,
+    truncated: true,
+    elements: [
+      { element_index: 0, role: 'AXWindow', frame: { x: 0, y: 40, w: 800, h: 552 } },
+      ...buttons,
+      { element_index: 242, role: 'AXToolbar', parent_index: 0 },
+      {
+        element_index: 243,
+        role: 'AXButton',
+        parent_index: 242,
+        label: 'New item',
+        enabled: true,
+        frame: { x: 30, y: 50, w: 32, h: 25 },
+      },
+    ].map((e) => ({ ...e, element_token: snapshot + ':' + e.element_index })),
+  });
+  const initial = state.controls;
+  const result = await run({ ...taskInput, goal: 'Click New item' });
+  assert.equal(result.status, 'completed');
+  assert.equal(frames[0].mode, 'ax');
+  assert.equal(frames[0].frame.ax.partial, true);
+  assert.equal(frames[0].frame.ax.targets.length, buttons.length + 1);
+  assert.equal(frames[0].frame.controls, initial);
+  assert.deepEqual(state.writes, [{ click: { row: 243 } }]);
+  const evidence = frames.at(-1).navigationEvidence;
+  assert.equal(evidence[0].clickedLabel, 'New item');
+  assert.doesNotMatch(JSON.stringify(evidence), /Move|Remove|actions|first line|last line|243/);
 });
 
 test('late thumbnail detection rechecks AX focus after restore before dispatching any text', async (t) => {
@@ -3783,18 +5407,36 @@ test('incomplete AX evidence cannot authorize ambiguous, disabled, moved or subs
 });
 
 test('a visual click may survive a redraw only over a verified stable OCR target and header', async (t) => {
-  for (const scenario of ['outside', 'inside', 'duplicate', 'low', 'truncated', 'keyboard']) {
+  for (const scenario of [
+    'outside',
+    'inside',
+    'duplicate',
+    'low',
+    'truncated',
+    'keyboard',
+    'restored',
+    'restoredChanged',
+  ]) {
+    const restore = scenario.startsWith('restored');
+    const safe = scenario === 'outside' || scenario === 'restored';
     const { state, run } = liveFixture(t, ({ state, turn, fast }) => {
       if (!fast) return verified;
       if (turn > 1) return state.writes.length ? 'done "verified"' : 'pause "changed"';
       redraw(state);
+      if (restore) state.offscreen = true;
       return scenario === 'keyboard' ? 'press Enter' : 'click 400 200';
     });
     appWindows(
       state,
       () => [standardWindow],
-      () => [cgWindow(windowId)],
+      () => (state.offscreen ? [] : [cgWindow(windowId)]),
     );
+    const surface = state.surface;
+    state.surface = (method, args) => {
+      const response = surface(method, args);
+      if (method === 'restore') state.offscreen = false;
+      return response;
+    };
     const original = state.ocr;
     state.ocr = (args) => {
       const reading = original(args);
@@ -3807,11 +5449,40 @@ test('a visual click may survive a redraw only over a verified stable OCR target
     state.sameRegion = ({ left, right, top, bottom }) => {
       compared++;
       assert.ok(left < 48 && right > 144 && right < 384 && top < 24 && bottom > 72 && bottom < 192);
-      return { same: scenario === 'outside' };
+      return { same: safe };
     };
     const result = await run(taskInput);
-    assert.equal(compared, ['outside', 'inside'].includes(scenario) ? 1 : 0, scenario);
-    assert.equal(result.status, scenario === 'outside' ? 'completed' : 'paused');
-    assert.deepEqual(state.writes, scenario === 'outside' ? [{ click: { point: [96, 48] } }] : []);
+    assert.equal(compared, restore || ['outside', 'inside'].includes(scenario) ? 1 : 0, scenario);
+    assert.deepEqual(state.raises, restore ? [windowId] : []);
+    assert.equal(result.status, safe ? 'completed' : 'paused');
+    assert.deepEqual(state.writes, safe ? [{ click: { point: [96, 48] } }] : []);
+  }
+});
+
+test('a downscaled OCR label tolerates rounding only inside its verified bounds', async (t) => {
+  for (const y of [200, 208]) {
+    const { state, run } = liveFixture(t, ({ fast, turn, state, mode }) => {
+      if (mode === 'crop') return 'click 256 192';
+      if (!fast) return verified;
+      if (turn > 1) return state.writes.length ? 'done "checked"' : 'pause "changed"';
+      redraw(state);
+      return 'click 400 ' + y;
+    });
+    appWindows(
+      state,
+      () => [standardWindow],
+      () => [cgWindow(windowId)],
+    );
+    enableCrop(state);
+    const original = state.ocr;
+    state.ocr = (args) => {
+      const r = original(args);
+      Object.assign(r.lines[0], { y: 0.242, height: 0.013 });
+      return r;
+    };
+    state.sameRegion = () => ({ same: true });
+    const out = await run(taskInput);
+    assert.equal(out.status, y === 200 ? 'completed' : 'paused', JSON.stringify(out));
+    assert.equal(state.writes.length, y === 200 ? 1 : 0);
   }
 });

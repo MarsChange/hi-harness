@@ -5,6 +5,12 @@ import AppKit
 private final class CursorPanel: NSPanel {
   override var canBecomeKey: Bool { false }
   override var canBecomeMain: Bool { false }
+
+  // Let transparent padding extend beyond the screen. AppKit's default
+  // menu bar constraint would shift the pointer tip away from the action.
+  override func constrainFrameRect(_ frameRect: NSRect, to screen: NSScreen?) -> NSRect {
+    frameRect
+  }
 }
 
 private final class CursorArt: NSView {
@@ -16,6 +22,45 @@ private final class CursorArt: NSView {
   var kind = "click"
   var direction = ""
   var phase = 1.0
+  private let spinner = CAShapeLayer()
+
+  // The compositor animates just the small arc. No drawing timer or window
+  // queries are needed to keep a stationary pointer spinning.
+  func setSymbol(_ value: String) {
+    kind = value
+    if value != "loading" {
+      spinner.removeAnimation(forKey: "spin")
+      spinner.removeFromSuperlayer()
+    }
+    needsDisplay = true
+  }
+
+  private func drawSpinner(at center: CGPoint) {
+    if spinner.superlayer == nil {
+      spinner.bounds = CGRect(x: 0, y: 0, width: 12, height: 12)
+      spinner.path = CGPath(ellipseIn: spinner.bounds.insetBy(dx: 1, dy: 1), transform: nil)
+      spinner.strokeColor = NSColor.white.cgColor
+      spinner.fillColor = nil
+      spinner.lineWidth = 1.8
+      spinner.lineCap = .round
+      spinner.strokeEnd = 0.72
+      layer?.addSublayer(spinner)
+    }
+    CATransaction.begin()
+    CATransaction.setDisableActions(true)
+    spinner.position = center
+    CATransaction.commit()
+    if NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
+      spinner.removeAnimation(forKey: "spin")
+    } else if spinner.animation(forKey: "spin") == nil {
+      let spin = CABasicAnimation(keyPath: "transform.rotation")
+      spin.byValue = 2 * Double.pi
+      spin.duration = 0.9
+      spin.repeatCount = .infinity
+      spinner.add(spin, forKey: "spin")
+    }
+  }
+
   private let ink = NSColor(srgbRed: 0.27, green: 0.23, blue: 0.79, alpha: 1)
   private let sky = NSColor(srgbRed: 0.24, green: 0.66, blue: 1, alpha: 1)
 
@@ -75,6 +120,7 @@ private final class CursorArt: NSView {
 
     let icon: String?
     switch kind {
+    case "paused": icon = "pause.fill"
     case "typing": icon = "keyboard"
     case "scroll": icon = "arrow." + direction
     case "drag": icon = "arrow.up.left.and.arrow.down.right"
@@ -83,7 +129,7 @@ private final class CursorArt: NSView {
     let name = NSAttributedString(string: "Hi-Skydive", attributes: [
       .font: NSFont.systemFont(ofSize: 11, weight: .semibold), .foregroundColor: NSColor.white
     ])
-    let width = ceil(name.size().width) + (icon == nil ? 18 : 36)
+    let width = ceil(name.size().width) + (icon == nil && kind != "loading" ? 18 : 36)
     let x = anchored ? (left ? -width - 7 : 17) : -width
     let y: CGFloat = anchored ? (above ? -29 : 19) : 0
     let box = NSRect(x: x, y: y, width: width, height: 21)
@@ -96,7 +142,9 @@ private final class CursorArt: NSView {
     NSColor.white.withAlphaComponent(0.48).setStroke()
     badge.lineWidth = 0.75
     badge.stroke()
-    if let icon, let image = NSImage(systemSymbolName: icon, accessibilityDescription: nil)?
+    if kind == "loading" {
+      drawSpinner(at: CGPoint(x: tip.x + x + 15, y: tip.y + box.midY))
+    } else if let icon, let image = NSImage(systemSymbolName: icon, accessibilityDescription: nil)?
       .withSymbolConfiguration(.init(paletteColors: [.white])) {
       let size = image.size
       let scale = min(14 / size.width, 12 / size.height)
@@ -122,36 +170,136 @@ final class AgentCursor {
     panel.sharingType = .none
     panel.level = .normal
     panel.collectionBehavior = [.canJoinAllApplications, .transient, .ignoresCycle]
+    art.wantsLayer = true
     panel.contentView = art
     panel.setAccessibilityElement(false)
     return panel
   }()
-  private var timer: Timer?
+  enum Activity: String { case idle, loading, paused }
+  private var activity: Activity = .idle
+  private var target: CursorTarget?
+  private var motion: Timer?
+  private var frame: CGRect?
   private var last: CGPoint?
-  private var lastFrame: CGRect?
+  private var displayHeight: CGFloat = 0
+  private var reduced = false
 
-  func hide() {
-    guard timer != nil else { return }
-    timer?.invalidate()
-    timer = nil
-    panel.orderOut(nil)
-    last = nil
-    lastFrame = nil
+  func bind(pid: Int32, window: Int, activity: Activity) {
+    hide()
+    guard pid > 0, window > 0 else { return }
+    self.activity = activity
+    target = CursorTarget(pid: pid, window: window) { [weak self] in self?.refresh(reorder: $0) }
+    refresh()
   }
 
-  private func bounds(_ pid: Int32, _ window: Int) -> CGRect? {
-    guard let rows = CGWindowListCopyWindowInfo(.optionIncludingWindow, CGWindowID(window)) as? [[String: Any]],
-      let row = rows.first(where: { $0[kCGWindowNumber as String] as? Int == window }),
-      row[kCGWindowOwnerPID as String] as? Int32 == pid,
-      row[kCGWindowIsOnscreen as String] as? Bool == true,
-      let dict = row[kCGWindowBounds as String] as? NSDictionary,
-      let rect = CGRect(dictionaryRepresentation: dict), rect.width > 110, rect.height > 52 else { return nil }
-    return rect
+  func setActivity(_ value: Activity, reset: Bool = false) {
+    activity = value
+    if reset { last = nil }
+    if reset || value == .paused { stopMotion() }
+    refresh()
+    if motion == nil { rest() }
+  }
+
+  func resume(pid: Int32, window: Int, reset: Bool) {
+    if target == nil { bind(pid: pid, window: window, activity: .loading) }
+    else { setActivity(.loading, reset: reset) }
+  }
+
+  private func stopMotion() {
+    motion?.invalidate()
+    motion = nil
+  }
+
+  // Losing visibility temporarily must not orphan the monitor. A new
+  // binding, in contrast, never inherits a point from the previous window.
+  private func detach() {
+    target = nil
+    stopMotion()
+    frame = nil
+    last = nil
+  }
+
+  func hide() {
+    guard target != nil else { return }
+    detach()
+    art.setSymbol("idle")
+    panel.orderOut(nil)
+  }
+
+  func finish(_ done: @escaping () -> Void) {
+    guard target != nil, panel.isVisible, !reduced else {
+      hide()
+      done()
+      return
+    }
+    detach()
+    NSAnimationContext.runAnimationGroup { context in
+      context.duration = 0.15
+      panel.animator().alphaValue = 0
+    } completionHandler: { [self] in
+      if target == nil {
+        art.setSymbol("idle")
+        panel.orderOut(nil)
+      }
+      done()
+    }
+  }
+
+  private func refresh(reorder: Bool = false) {
+    guard let target else { return }
+    let next = target.bounds()
+    let height = CGDisplayBounds(CGMainDisplayID()).height
+    let reduce = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+    guard next != frame || height != displayHeight || reduced != reduce else {
+      if reorder && next != nil { panel.order(.above, relativeTo: target.window) }
+      return
+    }
+    stopMotion()
+    if let old = frame, let next, old.size == next.size, let point = last {
+      last = CGPoint(x: point.x + next.minX - old.minX, y: point.y + next.minY - old.minY)
+    } else {
+      // Resizing can reflow controls. Wait for a verified action to anchor again.
+      last = nil
+    }
+    frame = next
+    displayHeight = height
+    reduced = reduce
+    guard next != nil else {
+      art.setSymbol("idle")
+      panel.orderOut(nil)
+      return
+    }
+    rest()
+    panel.alphaValue = 1
+    panel.order(.above, relativeTo: target.window)
+  }
+
+  private func rest() {
+    guard let frame else { return }
+    art.setSymbol(activity.rawValue)
+    position(last, in: frame, phase: 1)
+  }
+
+  private func position(_ point: CGPoint?, in frame: CGRect, phase: Double) {
+    // An unknown location gets a corner badge, never an invented hit point.
+    let p = point ?? CGPoint(x: frame.maxX - 10, y: frame.minY + 9)
+    art.anchored = point != nil
+    art.left = frame.maxX - p.x < 122
+    art.above = frame.maxY - p.y < 50
+    art.phase = phase
+    let origin = CGPoint(x: floor(p.x - art.tip.x),
+                         y: floor(displayHeight - p.y - art.bounds.height + art.tip.y))
+    if panel.frame.origin != origin { panel.setFrameOrigin(origin) }
+    art.needsDisplay = true
   }
 
   func show(_ mark: [String: Any], pid: Int32, window: Int) {
-    guard let kind = mark["kind"] as? String, ["click", "drag", "scroll", "typing"].contains(kind),
-      let frame = bounds(pid, window) else { hide(); return }
+    guard let kind = mark["kind"] as? String, ["click", "drag", "scroll", "typing"].contains(kind)
+    else { return }
+    if target == nil { bind(pid: pid, window: window, activity: .idle) }
+    guard target?.pid == pid, target?.window == window else { return }
+    refresh()
+    guard let frame else { return }
     func local(_ key: String) -> CGFloat? {
       guard let n = mark[key] as? Double, n >= 0, n < 1 else { return nil }
       return CGFloat(n)
@@ -163,57 +311,42 @@ final class AgentCursor {
       let p = CGPoint(x: x, y: y)
       if frame.contains(p) { point = p }
     }
-    // Without a known control centre, show activity in the window corner.
-    // Never invent a click point from the title, keyboard input or focus.
-    let start = point ?? CGPoint(x: frame.maxX - 10, y: frame.minY + 9)
-    var end = start
+    var end = point
     var drag = 0.0
     if kind == "drag" {
       guard point != nil, let u = local("toU"), let v = local("toV"),
         let ms = mark["durationMs"] as? Int, (0...10000).contains(ms) else { return }
       end = CGPoint(x: frame.minX + u * frame.width, y: frame.minY + v * frame.height)
-      drag = max(0.08, Double(ms) / 1000)
+      if !reduced { drag = max(0.08, Double(ms) / 1000) }
     }
-    let reduced = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
-    let from = point != nil && lastFrame == frame ? last ?? start : start
-    let glide = from != start && drag == 0 && !reduced ? 0.16 : 0.0
-    if reduced { drag = 0 }
-    art.kind = kind
-    art.anchored = point != nil
-    art.direction = mark["direction"] as? String ?? ""
-    lastFrame = frame
+    stopMotion()
+    let start = drag > 0 ? point : last ?? point
+    // The next step of a batch can arrive before this animation ends.
+    // Keep the verified destination instead of an intermediate frame.
+    if let end { last = end }
+    let glide = !reduced && drag == 0 && start != end && start != nil && end != nil ? 0.16 : 0
+    let duration = max(glide + 0.4, drag)
     let began = ProcessInfo.processInfo.systemUptime
-    let height = CGDisplayBounds(CGMainDisplayID()).height
-    let finish = glide + drag + 1.2
-    var nextCheck = 0.15
-    timer?.invalidate()
+    art.setSymbol(kind)
+    art.direction = mark["direction"] as? String ?? ""
     func draw(_ cursor: AgentCursor, _ t: Double) {
-      if t >= finish { cursor.hide(); return }
-      if t >= nextCheck {
-        if cursor.bounds(pid, window) != frame { cursor.hide(); return }
-        nextCheck = t + 0.15
+      var p = end
+      if let a = start, let b = end, glide + drag > 0 {
+        let fraction = glide > 0 ? 1 - pow(1 - min(1, t / glide), 3) : min(1, t / drag)
+        p = CGPoint(x: a.x + (b.x - a.x) * fraction, y: a.y + (b.y - a.y) * fraction)
       }
-      let fraction = glide > 0 ? 1 - pow(1 - min(1, t / glide), 3) : drag > 0 ? min(1, t / drag) : 1
-      let a = glide > 0 ? from : start
-      let p = CGPoint(x: a.x + (end.x - a.x) * fraction, y: a.y + (end.y - a.y) * fraction)
-      cursor.last = point == nil ? nil : p
-      let view = cursor.art
-      view.left = frame.maxX - p.x < 122
-      view.above = frame.maxY - p.y < 50
-      view.phase = reduced ? 1 : min(1, max(0, (t - glide) / 0.4))
-      let panel = cursor.panel
-      let origin = CGPoint(x: floor(p.x - view.tip.x), y: floor(height - p.y - view.bounds.height + view.tip.y))
-      if panel.frame.origin != origin { panel.setFrameOrigin(origin) }
-      let opacity = reduced ? 1 : min(1, (finish - t) / 0.25)
-      if panel.alphaValue != opacity { panel.alphaValue = opacity }
-      if t == 0 || t <= glide + 0.44 || t <= drag + 0.02 { view.needsDisplay = true }
-    }
-    timer = Timer.scheduledTimer(withTimeInterval: 1.0 / 60, repeats: true) { [weak self] _ in
-      guard let self else { return }
-      draw(self, ProcessInfo.processInfo.systemUptime - began)
+      cursor.position(p, in: frame, phase: cursor.reduced ? 1 : min(1, max(0, (t - glide) / 0.4)))
     }
     draw(self, 0)
-    // Insert directly above this window, below any windows covering it.
-    panel.order(.above, relativeTo: window)
+    motion = Timer.scheduledTimer(withTimeInterval: reduced ? duration : 1.0 / 60, repeats: true) {
+      [weak self] timer in
+      guard let self else { timer.invalidate(); return }
+      let t = ProcessInfo.processInfo.systemUptime - began
+      draw(self, t)
+      if t >= duration {
+        self.stopMotion()
+        self.rest()
+      }
+    }
   }
 }

@@ -109,7 +109,23 @@ test(
               await assert.rejects(inference.complete({ ...input, image: 'https://example.com' }), {
                 code: 'invalid_request',
               });
-              reply = await inference.complete(input);
+              // Private decisions share their own thread. Independent observations
+              // and the outer tool must never acquire its history.
+              let retained;
+              await inference.withSession(async (next) => {
+                retained = next;
+                await assert.rejects(next({ ...input, image: 'https://example.com' }), {
+                  code: 'invalid_request',
+                });
+                const first = next({ prompt: 'Read fixture baseline', signal: input.signal });
+                await assert.rejects(next(input), { code: 'invalid_request' });
+                await first;
+                const second = await next({ prompt: 'delta only', signal: input.signal });
+                assert.equal(second.text, 'window ready');
+                assert.equal(second.usage.inputTokens, 100);
+                reply = await inference.complete(input);
+              });
+              await assert.rejects(retained(input), { name: 'AbortError' });
               return { success: true };
             } catch (error) {
               failures.push(error);
@@ -182,8 +198,14 @@ test(
     assert.equal(reply.text, 'window ready');
     assert.equal(reply.usage.inputTokens, 100);
     assert.deepEqual(deltas, ['window ready']);
-    assert.equal(requests.length, 3);
-    const inner = requests[1];
+    assert.equal(requests.length, 5);
+    const [, first, continuation, inner] = requests;
+    assert.match(JSON.stringify(first.input), /Read fixture baseline/);
+    assert.match(
+      JSON.stringify(continuation.input),
+      /Read fixture baseline.*window ready.*delta only/,
+    );
+    assert.doesNotMatch(JSON.stringify(inner.input), /Read fixture baseline|delta only/);
     assert.ok(
       inner.input.some((i) =>
         i.content?.some?.((p) => p.type === 'input_text' && p.text.includes(prompt)),
@@ -198,7 +220,10 @@ test(
       inner.tools.some((t) => t.name === tool.name),
       false,
     );
-    assert.doesNotMatch(JSON.stringify([events, requests[0], requests[2]]), /base64|Read fixture/);
+    assert.doesNotMatch(
+      JSON.stringify([events, requests[0], requests[4]]),
+      /base64|Read fixture|delta only/,
+    );
     await adapter.closeSession(session);
   },
 );

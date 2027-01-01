@@ -1,3 +1,4 @@
+import { channel } from 'node:diagnostics_channel';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createHarnessRuntime, runHarnessInference } from '@hi-harness/execution';
@@ -20,6 +21,10 @@ test(
     timeout: 260000,
   },
   async (t) => {
+    const measurements = channel('hi-skydive.inference');
+    const report = (value) => t.diagnostic(JSON.stringify(value));
+    measurements.subscribe(report);
+    t.after(() => measurements.unsubscribe(report));
     const root = await mkdtemp(join(tmpdir(), 'hh-live-'));
     const storage = await openSqliteStorage({ dataRoot: join(root, 'storage') });
     t.after(async () => {
@@ -39,7 +44,10 @@ test(
         const instruction =
           '打开 ' +
           id +
-          '，滚动左侧联系人列表，点击“文件传输助手”。核对右侧会话标题，在输入框输入“测试中”，按一次回车提交，确认消息区显示“测试中”。这是独立测试窗口。';
+          (process.env.HH_SKYDIVE_SEARCH === '1'
+            ? '，点击 Search 搜索框，输入“文件传输助手”，点击匹配的结果。'
+            : '，滚动左侧联系人列表，点击“文件传输助手”。') +
+          '核对右侧会话标题，在输入框输入“测试中”，按一次回车提交，确认消息区显示“测试中”。这是独立测试窗口。';
         let receipt,
           started = false;
         const host = createRuntimeHost({
@@ -98,7 +106,14 @@ test(
               assert.ok(input.app === id && (!input.title || input.title === id));
               started = true;
             }
-            const output = await invoke(bound, () => assert.fail('image in outer tool'), inference);
+            // Hold the model, driver and fixture constant for the isolated baseline.
+            const isolated = process.env.HH_SKYDIVE_CONTEXT === 'isolated';
+            if (!isolated) assert.equal(typeof inference.withSession, 'function');
+            const output = await invoke(
+              bound,
+              () => assert.fail('image in outer tool'),
+              isolated ? { ...inference, withSession: undefined } : inference,
+            );
             if (input.action !== 'status') receipt = output;
             assert.doesNotMatch(JSON.stringify(output), /base64|AXWindow/);
             t.diagnostic(
@@ -108,6 +123,7 @@ test(
                 status: output.status,
                 route: output.route,
                 steps: output.steps,
+                totalMs: output.totalMs,
                 actions: output.actions,
                 decisions: output.decisions,
                 reason: output.reason,

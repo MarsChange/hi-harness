@@ -55,6 +55,26 @@ let canvas = Target(frame: window.contentView!.bounds)
 window.contentView = canvas
 for item in [search, message, result] { canvas.addSubview(item) }
 final class Handler: NSObject, NSTextFieldDelegate {
+  var child: NSWindow?
+  var opens = 0
+  @objc func showDetails(_ sender: Any) {
+    opens += 1
+    let next = NSWindow(contentRect: NSRect(x: 280, y: 220, width: 540, height: 360),
+                        styleMask: [.titled, .closable], backing: .buffered, defer: false)
+    next.title = "Detail"
+    next.isReleasedWhenClosed = false
+    let back = NSButton(title: "Return to list", target: self, action: #selector(returnToList(_:)))
+    back.frame = NSRect(x: 115, y: 140, width: 295, height: 60)
+    next.contentView?.addSubview(back)
+    child = next
+    next.makeKeyAndOrderFront(nil)
+  }
+  @objc func returnToList(_ sender: Any) {
+    child?.close()
+    child = nil
+    result.stringValue = opens == 1 ? "Returned once" : "Repeated"
+    window.makeKeyAndOrderFront(nil)
+  }
   @objc func find(_ sender: Any) { window.makeFirstResponder(search) }
   func controlTextDidChange(_ obj: Notification) {
     canvas.found = search.stringValue == "文件传输助手"
@@ -69,6 +89,11 @@ final class Handler: NSObject, NSTextFieldDelegate {
   }
 }
 let handler = Handler()
+if CommandLine.arguments.contains("--handoff") {
+  let show = NSButton(title: "Open details", target: handler, action: #selector(Handler.showDetails(_:)))
+  show.frame = NSRect(x: 360, y: 335, width: 295, height: 60)
+  canvas.addSubview(show)
+}
 search.delegate = handler
 message.target = handler
 message.action = #selector(Handler.send(_:))

@@ -1,6 +1,6 @@
 import type { AXLabel } from '../ax-targets.js';
 import { focusedEditableRow, listItems } from '../ax.js';
-import { controlRows } from '../actions.js';
+import { controlRows, namedAXRow } from '../actions.js';
 import { normalize } from '../windows.js';
 import { LiveFailure, type LiveCommand, type LiveFrame, type LiveFrameSource } from './types.js';
 
@@ -14,16 +14,20 @@ function controls(text: string, goal = '', ax?: { partial?: boolean; targets?: A
       for (const name of names) labels.set(name, labels.has(name) ? null : row);
   } else if (!ax?.partial)
     for (const line of rows) {
-      const match =
-        /^\[(\d+)\] (?:AX)?(?:button|checkbox|radiobutton|tab|tabbutton|link|switch|disclosuretriangle|popupbutton|textfield|searchfield|textarea|combobox|entry)\b(?: "([^"\n]{1,120})")?(?: = "[^"\n]*")?(?: \(([^()\n]{1,120})\))?(?: \[placeholder="([^"\n]{1,120})"(?: actions=\[[\w, ]*\])?\])?(?: @\(.*\))?$/iu.exec(
-          line,
-        );
-      if (!match) continue;
-      const label = match[2] ?? match[3] ?? match[4];
+      const item = namedAXRow(line);
+      if (
+        !item ||
+        line.includes('\n') ||
+        !/^(?:AX)?(?:button|checkbox|radiobutton|tab|tabbutton|link|switch|disclosuretriangle|popupbutton|textfield|searchfield|textarea|combobox|entry)$/iu.test(
+          item.role,
+        ) ||
+        item.names.some((name) => !name || name.length > 120)
+      )
+        continue;
+      const [label] = item.names;
       if (!label) continue;
       const key = normalize(label);
-      const row = Number(match[1]);
-      labels.set(key, labels.has(key) || !Number.isSafeInteger(row) ? null : row);
+      labels.set(key, labels.has(key) ? null : item.row);
     }
   if (ax?.partial || !rows.length || !/AX(?:Row|Cell|ListItem)\b/.test(text)) return labels;
   const matches = new Map<string, number | null>();
@@ -45,17 +49,48 @@ function controls(text: string, goal = '', ax?: { partial?: boolean; targets?: A
   return labels;
 }
 
-export function useAccessibility(
+function relevantTargets(
   goal: string,
   text: string,
   ax?: { partial?: boolean; targets?: AXLabel[] },
 ) {
-  if (/securetextfield|protectedcontent/iu.test(text)) return false;
+  if (/securetextfield|protectedcontent/iu.test(text)) return [];
   const request = normalize(goal);
   const relevant = [...controls(text, goal, ax)].filter(
     ([label]) => label && request.includes(label),
   );
-  return relevant.length > 0 && relevant.every(([, row]) => row !== null);
+  return relevant.every(([, row]) => row !== null) ? relevant.map(([label]) => label) : [];
+}
+
+export function useAccessibility(...args: Parameters<typeof relevantTargets>) {
+  return relevantTargets(...args).length > 0;
+}
+
+// A persistent toolbar or editor can still match the original request after
+// the model needed pixels elsewhere. Retry AX for a new target or editor focus.
+export class ObservationRoute {
+  #insufficient: { labels: Set<string>; focused?: string } | undefined;
+  constructor(private readonly goal: string) {}
+
+  preferAX({ controls, ax }: LiveFrame) {
+    const labels = relevantTargets(this.goal, controls, ax);
+    if (!labels.length) return false;
+    const prior = this.#insufficient;
+    if (prior && labels.every((label) => prior.labels.has(label))) {
+      const newEditor =
+        ax?.focused !== prior.focused && focusedEditableRow(controls, ax?.focused) !== undefined;
+      if (!newEditor) return false;
+    }
+    this.#insufficient = undefined;
+    return true;
+  }
+
+  requestVision({ controls, ax }: LiveFrame) {
+    this.#insufficient = {
+      labels: new Set(relevantTargets(this.goal, controls, ax)),
+      ...(ax?.focused && { focused: ax.focused }),
+    };
+  }
 }
 
 function rowCommand(row: number): LiveCommand {
@@ -76,6 +111,7 @@ export async function ground(
   goal: string,
 ): Promise<LiveCommand | undefined> {
   const { verb, args } = command;
+  if (frame.ax?.menu && verb === 'press' && args.key === 'escape') return command;
   // The executor will request a new decision. Do not spend a crop call on a read-only view.
   if (frame.readOnly && command.kind === 'gui') return command;
   if (axOnly && verb === 'type') {

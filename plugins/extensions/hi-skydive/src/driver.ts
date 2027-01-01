@@ -1,6 +1,6 @@
 import { localBounds, namedControl } from './ax-targets.js';
-import type { Region } from './vision.js';
-import { AXHistory, listItems, protectedControls, windowControls } from './ax.js';
+import type { ClickRegion } from './vision.js';
+import { AXHistory, isCloseButton, listItems, protectedControls, windowControls } from './ax.js';
 import { executable } from './device.js';
 import { createHash } from 'node:crypto';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -15,7 +15,15 @@ import {
   type PointerAction,
   type Observation,
 } from './actions.js';
-import { extendedReceipt, liveReceipt, meta, type Outcome } from './receipts.js';
+import {
+  clickReceipt,
+  extendedReceipt,
+  liveReceipt,
+  meta,
+  followUp,
+  uncertainAXChange,
+  type Outcome,
+} from './receipts.js';
 import { object, positive, stdio, type Peer, type Fields } from './stdio.js';
 
 export const previewUri = 'cua://live/preview';
@@ -221,31 +229,42 @@ export class Driver {
   async windows() {
     return parseApps(await this.call('apps', {}));
   }
-  // AX supplies the application's own window order and real size. The Live
-  // registry supplies composited geometry, including windows on other Spaces.
-  async applicationWindows(pid: number, bundle: string, app: string) {
-    const ax = await this.surface('windows', { pid, bundle });
-    if (typeof ax.error === 'string') throw Error(ax.error);
-    if (ax.pid !== pid || ax.bundle !== bundle) throw Error('target_lost');
-    if (!Array.isArray(ax.windows)) throw Error('protocol');
+  async registryWindows(pid: number) {
+    if (this.reviewedPid !== undefined) throw Error('denied');
     const result = await this.call('list_windows', { pid, on_screen_only: false });
     if (result.isError) throw Error('window_not_ready');
     const { windows } = object(result.structuredContent);
     if (!Array.isArray(windows)) throw Error('protocol');
+    return windows.map(object).filter((row) => row.pid === pid);
+  }
+  // AX supplies the application's own window order and real size. The Live
+  // registry supplies composited geometry, including windows on other Spaces.
+  async applicationWindows(pid: number, bundle: string, app: string) {
+    return (await this.applicationInventory(pid, bundle, app)).candidates;
+  }
+  async axWindows(pid: number, bundle: string) {
+    const ax = await this.surface('windows', { pid, bundle });
+    if (typeof ax.error === 'string') throw Error(ax.error);
+    if (ax.pid !== pid || ax.bundle !== bundle) throw Error('target_lost');
+    if (!Array.isArray(ax.windows)) throw Error('protocol');
+    return ax.windows.map(object);
+  }
+  async applicationInventory(pid: number, bundle: string, app: string) {
+    const accessibility = await this.axWindows(pid, bundle);
+    const windows = await this.registryWindows(pid);
     const cg = new Map<number, Fields>();
     const excluded = new Set<number>();
-    for (const row of windows.map(object)) {
-      if (row.pid !== pid) continue;
+    for (const row of windows) {
       const id = positive(row.window_id);
       if (row.kind || (row.layer != null && row.layer !== 0)) excluded.add(id);
       else cg.set(id, row);
     }
     // AX may contain minimized windows missing entirely from CG. When AX
     // exposes no windows, keep CG candidates but never infer focus from z-order.
-    const rows = ax.windows.length
-      ? ax.windows.map(object).filter((w) => w.standard === true)
+    const rows = accessibility.length
+      ? accessibility.filter((w) => w.standard === true)
       : Array.from(cg.keys(), (window): Fields => ({ window }));
-    return rows.flatMap((axWindow) => {
+    const candidates = rows.flatMap((axWindow) => {
       const id = positive(axWindow.window);
       if (excluded.has(id)) return [];
       const row = cg.get(id);
@@ -285,6 +304,10 @@ export class Driver {
         },
       ];
     });
+    return { candidates, accessibility, registry: windows };
+  }
+  closeRow(target: Target, controls: string) {
+    return this.ax.closeRow(target, controls);
   }
   resetAX() {
     this.ax.clear();
@@ -439,7 +462,7 @@ export class Driver {
     // The driver can append the app-wide menu bar to a window's AX tree.
     // Exclude it and never offer a partially displayed row for approval.
     const tree = text.slice(prefix.length);
-    const { controls } = windowControls(tree);
+    const controls = windowControls(tree);
     const pixels = frame(content);
     const snapshot = Object.freeze({
       view,
@@ -451,16 +474,24 @@ export class Driver {
     this.control = { target: { ...target }, snapshot };
     return snapshot;
   }
+  menuElements(target: Target, view: ControlView) {
+    return windowElements(
+      (name, args) => this.call(name, { ...args, include_accessibility_tree: true }),
+      target,
+      view,
+    );
+  }
   // Only a single verified control or a unique OCR label can survive an
   // unrelated redraw. Keyboard, arbitrary points and gestures stay strict.
   async sameTarget(
     local: Peer,
     target: Target,
-    before: Observation,
+    before: Observation & { closeRow?: number; captureStart?: Observation['frame'] },
     after: ControlView,
     action: Action,
-    regions: Region[] | undefined,
+    regions: ClickRegion[] | undefined,
   ) {
+    const { captureStart } = before;
     const a = before.frame,
       b = after.frame,
       size = target.windowSize;
@@ -477,6 +508,7 @@ export class Driver {
       return false;
     let x: number, y: number, w: number, h: number;
     let list = false;
+    let neighbor: ClickRegion['neighbor'];
     if ('row' in action) {
       const row = action.row;
       const root = controlRows(after.controls).find((line) => /^\[\d+\] AXWindow\b/.test(line));
@@ -492,7 +524,8 @@ export class Driver {
         item = lookup?.(row);
       if (!container || !item || item.enabled === false || item.hidden === true) return false;
       list = !!label;
-      if (!list && !namedControl(item)) return false;
+      const close = before.closeRow === row && isCloseButton(item);
+      if (!list && !namedControl(item) && !close) return false;
       const rect = localBounds(target, container, item);
       if (!rect) return false;
       x = (rect.x * b.width) / size.width;
@@ -500,33 +533,54 @@ export class Driver {
       w = (rect.w * b.width) / size.width;
       h = (rect.h * b.height) / size.height;
     } else if ('x' in action && regions) {
-      // The action frame uses integer pixels. Require a hit near the label
-      // centre, not a neighbouring control on the edge of the OCR box.
+      // Tiny labels can be only a few pixels tall after downscaling. Include
+      // rounding error in the centre test, but never accept an outside point.
       const hits = regions.filter(
         (r) =>
-          Math.abs(action.x + 0.5 - (r.x + r.width / 2) * b.width) <=
-            Math.max(1, (r.width * b.width) / 4) &&
-          Math.abs(action.y + 0.5 - (r.y + r.height / 2) * b.height) <=
-            Math.max(1, (r.height * b.height) / 4),
+          action.x + 0.5 >= r.x * b.width &&
+          action.x + 0.5 < (r.x + r.width) * b.width &&
+          action.y + 0.5 >= r.y * b.height &&
+          action.y + 0.5 < (r.y + r.height) * b.height,
       );
       if (hits.length !== 1) return false;
       const box = hits[0]!;
+      neighbor = box.neighbor;
       x = box.x * b.width;
       y = box.y * b.height;
       w = box.width * b.width;
       h = box.height * b.height;
-      if (w < 3 || h < 3) return false;
+      if (
+        w < 2 ||
+        h < 2 ||
+        Math.abs(action.x + 0.5 - (x + w / 2)) > w / 4 + 1 ||
+        Math.abs(action.y + 0.5 - (y + h / 2)) > h / 4 + 1
+      )
+        return false;
     } else return false;
     const pad = Math.max(12, h);
-    const check = await local.request('sameRegion', {
-      before: previews.get(a),
+    // Expand only the region compared across captures, never the hit area.
+    if (neighbor) {
+      const left = Math.min(x, neighbor.x * b.width);
+      const top = Math.min(y, neighbor.y * b.height);
+      w = Math.max(x + w, (neighbor.x + neighbor.width) * b.width) - left;
+      h = Math.max(y + h, (neighbor.y + neighbor.height) * b.height) - top;
+      x = left;
+      y = top;
+    }
+    const area = {
       after: previews.get(b),
       left: Math.max(0, Math.floor(x - pad)),
       right: Math.min(b.width, Math.ceil(x + w + pad)),
       top: list ? 0 : Math.max(0, Math.floor(y - pad)),
       bottom: list ? b.height : Math.min(b.height, Math.ceil(y + h + pad)),
-    });
-    return check.same === true;
+    };
+    for (const frame of captureStart ? [a, captureStart] : [a]) {
+      if (!previews.has(frame) || frame.width !== b.width || frame.height !== b.height)
+        return false;
+      const check = await local.request('sameRegion', { ...area, before: previews.get(frame) });
+      if (check.same !== true) return false;
+    }
+    return true;
   }
   // A separate read-only registry capture preserves the Live camera settings,
   // sequence and action anchors. Never pass a capture ID to the OCR path.
@@ -597,6 +651,7 @@ export class Driver {
     actions: Action[],
     validate: () => Promise<void>,
     display?: (mark: Fields) => void,
+    parent?: Target,
   ): Promise<Outcome> {
     const pending = this.control;
     this.discardView();
@@ -698,11 +753,58 @@ export class Driver {
             step(p.progress);
         })
       : await this.call('computer', args);
-    const receipt = liveReceipt(
+    let receipt = liveReceipt(
       result,
       actions.map((s) => s.action),
       target.window,
     );
+    const follow =
+      receipt.status === 'unknown_outcome' && single && target.bundle && target.windowSize
+        ? followUp(result, single, target.window, snapshot.view, parent?.window)
+        : undefined;
+    if (follow?.change) receipt.windowChange = follow.change;
+    if (follow?.reobserve && single && target.bundle && target.windowSize) {
+      // Discard the follow-up view. The caller must read the original window
+      // again. Never inherit another document's focus or authorize a modal.
+      const windows = await this.applicationWindows(target.pid, target.bundle, target.name);
+      const original = windows.find((w) => w.window === (parent ?? target).window);
+      const popup = meta(result).window;
+      const size = parent ? parent.windowSize : target.windowSize;
+      if (
+        size &&
+        original?.focused &&
+        original.windowSize?.width === size.width &&
+        original.windowSize.height === size.height &&
+        !windows.some((w) => w !== original && (w.window === popup || w.focused))
+      ) {
+        await validate();
+        receipt = {
+          status: 'sent',
+          reobserve: true,
+          ...(!parent && typeof popup === 'number' && { previewWindow: popup }),
+          steps: [{ action: single.action, status: 'sent' }],
+        };
+      }
+    }
+    const click = single && clickReceipt(result, single, receipt);
+    if (click?.dispatch === 'unknown') {
+      const change =
+        click.axOutcomeUnknown && single?.action === 'click' && !parent
+          ? uncertainAXChange(result, target.window, snapshot.view)
+          : undefined;
+      return { status: 'unknown_outcome', click, ...(change && { windowChange: change }) };
+    }
+    if (click) {
+      receipt.click = click;
+      if (
+        receipt.status === 'executed' &&
+        click.requiresVerification &&
+        click.delivery !== 'unknown'
+      ) {
+        receipt.status = 'sent';
+        receipt.steps = [{ action: single!.action, status: 'sent' }];
+      }
+    }
     // The last progress event can arrive with the final receipt.
     if (display && (receipt.status === 'executed' || receipt.status === 'sent')) {
       for (let i = shown; i < actions.length; i++) step(i + 1);

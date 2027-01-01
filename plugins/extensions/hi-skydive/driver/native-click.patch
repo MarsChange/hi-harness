@@ -1,0 +1,1010 @@
+diff --git a/libs/cua-driver/rust/crates/cua-driver-core/src/desktop_state/background/mod.rs b/libs/cua-driver/rust/crates/cua-driver-core/src/desktop_state/background/mod.rs
+index dd3c416..c4e658c 100644
+--- a/libs/cua-driver/rust/crates/cua-driver-core/src/desktop_state/background/mod.rs
++++ b/libs/cua-driver/rust/crates/cua-driver-core/src/desktop_state/background/mod.rs
+@@ -335,6 +335,40 @@ impl BackgroundMachine {
+             || self.change_since(before.epoch, end, target.pid).is_some()
+     }
+
++    /// A menu or window that opened and closed during the same click.
++    /// A notification is a reason to stop and inspect, never input authority.
++    pub fn transient_closed_since(&self, epoch: u64, pid: u32) -> bool {
++        if pid == 0 {
++            return false;
++        }
++        let mut opened = std::collections::BTreeSet::new();
++        let state = self.lock();
++        for &(at, _, event) in &state.changes {
++            if at <= epoch {
++                continue;
++            }
++            match event {
++                Event::Open(w) if w.pid == pid && w.id != 0 => {
++                    opened.insert((w.id, false));
++                }
++                Event::Menu(w, true) if w.pid == pid => {
++                    opened.insert((w.id, true));
++                }
++                Event::Menu(w, false) if w.pid == pid && opened.contains(&(w.id, true)) => {
++                    return true;
++                }
++                Event::Close(w) if w.pid == pid && w.id != 0 => {
++                    if opened.contains(&(w.id, false)) || opened.contains(&(w.id, true)) {
++                        return true;
++                    }
++                }
++                Event::Disconnected => opened.clear(),
++                _ => {}
++            }
++        }
++        false
++    }
++
+     pub fn change_since(&self, epoch: u64, until: Instant, pid: u32) -> Option<Event> {
+         self.lock().changes.iter().find_map(|&(at, time, event)| {
+             (at > epoch
+@@ -352,6 +386,27 @@ impl BackgroundMachine {
+ mod tests {
+     use super::*;
+
++    #[test]
++    fn transient_pairs_require_the_same_pid_identity_and_action_epoch() {
++        let desktop = BackgroundMachine::default();
++        let target = Window { pid: 7, id: 12 };
++        let other = Window { pid: 8, id: 12 };
++        desktop.publish(Event::Menu(target, true));
++        let start = desktop.snapshot().epoch;
++        desktop.publish(Event::Menu(target, false));
++        desktop.publish(Event::Open(target));
++        desktop.publish(Event::Close(other));
++        desktop.publish(Event::Close(Window { pid: 7, id: 13 }));
++        assert!(!desktop.transient_closed_since(start, 7));
++        desktop.publish(Event::Close(target));
++        assert!(desktop.transient_closed_since(start, 7));
++        let next = desktop.snapshot().epoch;
++        desktop.publish(Event::Menu(target, true));
++        desktop.publish(Event::Menu(target, false));
++        assert!(desktop.transient_closed_since(next, 7));
++        assert!(!desktop.transient_closed_since(next, 8));
++    }
++
+     #[test]
+     fn subscriptions_do_not_enter_isolation_and_handoff_retires_watches_once() {
+         let desktop = BackgroundMachine::default();
+diff --git a/libs/cua-driver/rust/crates/cua-driver/src/live/context.rs b/libs/cua-driver/rust/crates/cua-driver/src/live/context.rs
+index b9ef446..757ab8e 100644
+--- a/libs/cua-driver/rust/crates/cua-driver/src/live/context.rs
++++ b/libs/cua-driver/rust/crates/cua-driver/src/live/context.rs
+@@ -7,10 +7,7 @@
+
+ use serde_json::Value;
+
+-const LIMIT: usize = 8_000;
+-
+-/// A long toolbar can occupy the entire prefix of the tree. Give the
+-/// model a small map of the document even when the rows below are cut.
++/// Keep a small navigation outline for dense trees.
+ /// Use the SDK's structured roles and original indices, never a role or
+ /// a row number inferred from application text.
+ fn outline(elements: &Value) -> String {
+@@ -51,14 +48,13 @@ fn outline(elements: &Value) -> String {
+         .join("\n")
+ }
+
+-pub(super) fn compact(tree: &str, elements: &Value) -> (String, bool) {
++pub(super) fn compact(tree: &str, elements: &Value) -> String {
+     let dense = tree.len() > 2_000;
+     let mut out = if dense {
+         outline(elements)
+     } else {
+         String::new()
+     };
+-    let mut remaining = LIMIT - out.chars().count();
+     let mut previous = None;
+     for line in tree.lines() {
+         let left = line.trim_start_matches(' ');
+@@ -130,24 +126,11 @@ pub(super) fn compact(tree: &str, elements: &Value) -> (String, bool) {
+             line.to_owned()
+         };
+         if !out.is_empty() {
+-            if remaining == 0 {
+-                return (out, true);
+-            }
+-            remaining -= 1;
+             out.push('\n');
+         }
+-        let len = row.chars().count();
+-        if len > remaining {
+-            out.extend(row.chars().take(remaining.saturating_sub(1)));
+-            if remaining > 0 {
+-                out.push('…');
+-            }
+-            return (out, true);
+-        }
+-        remaining -= len;
+         out.push_str(&row);
+     }
+-    (out, false)
++    out
+ }
+
+ #[cfg(test)]
+@@ -162,8 +145,7 @@ mod tests {
+             "  - [84] AXButton \"Close\" [enabled=false actions=[press]]\n",
+             "  - [87] entry \"Key\" = \"文\" [actions=[]]"
+         );
+-        let (text, truncated) = compact(tree, &Value::Null);
+-        assert!(!truncated);
++        let text = compact(tree, &Value::Null);
+         assert_eq!(
+             text,
+             concat!(
+@@ -173,22 +155,31 @@ mod tests {
+                 " - [87] entry \"Key\" = \"文\""
+             )
+         );
+-        let (long, cut) = compact(&format!("{tree}{}", "文".repeat(LIMIT)), &Value::Null);
+-        assert!(cut && long.ends_with('…'));
+-        assert_eq!(long.chars().count(), LIMIT);
+     }
+
+     #[test]
+-    fn long_documents_expose_navigation_even_after_the_row_limit() {
++    fn long_values_preserve_the_entire_trailing_toolbar_and_original_indices() {
++        let value = "文".repeat(12_000);
++        let tree = format!(
++            "- [1] AXTextArea = \"{value}\"\n- [81] AXToolbar\n  - [84] AXButton (New) [actions=[press]]"
++        );
++        assert_eq!(
++            compact(&tree, &Value::Null),
++            format!("- [1] AXTextArea = \"{value}\"\n- [81] AXToolbar\n - [84] AXButton (New)")
++        );
++    }
++
++    #[test]
++    fn long_documents_expose_navigation_and_all_rows() {
+         let elements = serde_json::json!([
+             {"role":"AXHeading","label":"Appearance\nColors","element_index":72},
+             {"role":"page tab","label":"Editor","element_index":7,"selected":true},
+             {"role":"TabItem","label":"Other","element_index":92},
+             {"role":"tab","label":"hidden","element_index":44,"is_password":true}
+         ]);
+-        let (text, cut) = compact(&"x".repeat(LIMIT), &elements);
+-        assert!(cut);
+-        assert_eq!(text.chars().count(), LIMIT);
++        let tree = "x".repeat(12_000);
++        let text = compact(&tree, &elements);
++        assert!(text.ends_with(&tree));
+         assert!(text.starts_with("Tabs [7] \"Editor\" (selected) [92] \"Other\"\nHeadings [72] \"Appearance\\nColors\"\n"));
+         assert!(!text.contains("hidden"));
+     }
+@@ -205,8 +196,7 @@ mod tests {
+                 "- [97] panel \"\u{fffc}\" [actions=[press]]"
+             )
+         );
+-        let (text, cut) = compact(&tree, &Value::Null);
+-        assert!(!cut);
++        let text = compact(&tree, &Value::Null);
+         assert_eq!(
+             text.trim(),
+             concat!(
+@@ -220,7 +210,7 @@ mod tests {
+
+     #[test]
+     fn only_an_immediate_static_echo_is_folded() {
+-        let (text, cut) = compact(
++        let text = compact(
+             concat!(
+                 "- [2] menu \"Edit\" [actions=[click]] (closed menu, 12 items; click it to open)\n",
+                 "- [7] button \"Text\" @(30,30) 20x20\n",
+@@ -230,7 +220,6 @@ mod tests {
+             ),
+             &Value::Null,
+         );
+-        assert!(!cut);
+         assert_eq!(text, "- [2] menu \"Edit\" (closed, 12 items)\n- [7] button \"Text\" @(30,30) 20x20\n- [9] button \"Text\"\n- static = \"Text\"");
+     }
+ }
+diff --git a/libs/cua-driver/rust/crates/cua-driver/src/live/journal.rs b/libs/cua-driver/rust/crates/cua-driver/src/live/journal.rs
+index f61004e..3bd465c 100644
+--- a/libs/cua-driver/rust/crates/cua-driver/src/live/journal.rs
++++ b/libs/cua-driver/rust/crates/cua-driver/src/live/journal.rs
+@@ -17,6 +17,8 @@ struct Step {
+     start_ms: u64,
+     end_ms: Option<u64>,
+     ok: Option<bool>,
++    #[serde(skip_serializing_if = "Option::is_none")]
++    click: Option<Value>,
+ }
+
+ pub(super) struct Journal {
+@@ -28,6 +30,7 @@ pub(super) struct Journal {
+     steps: Vec<Step>,
+     unconfirmed: bool,
+     window_change_ms: Option<u64>,
++    click_start: Option<(u32, u64)>,
+     pub history: Option<Value>,
+     browser_error: Option<Value>,
+ }
+@@ -43,6 +46,7 @@ impl Journal {
+             steps: vec![],
+             unconfirmed: false,
+             window_change_ms: None,
++            click_start: None,
+             history: None,
+             browser_error: None,
+         }
+@@ -87,6 +91,7 @@ impl Journal {
+             start_ms: self.elapsed(),
+             end_ms: None,
+             ok: None,
++            click: None,
+         });
+     }
+
+@@ -96,6 +101,42 @@ impl Journal {
+         self.fail(message);
+     }
+
++    pub fn track_click(&mut self, pid: u32) {
++        if self.requested == 1 && self.steps.last().is_some_and(|step| {
++            matches!(step.action, "click" | "double_click" | "right_click")
++        }) {
++            self.click_start = Some((pid, cua_driver_core::desktop_state::desktop().snapshot().epoch));
++        }
++    }
++
++    // Only expose typed delivery evidence. Error text, control names and
++    // method arguments may contain user data.
++    pub fn click_result(&mut self, result: Option<&ActionResult>, step: &Value, ok: bool) {
++        use cua_driver_contract::ActionRoute;
++        let current = self.steps.last_mut().expect("dispatch before receipt");
++        let count = match current.action {
++            "click" | "right_click" => 1,
++            "double_click" => 2,
++            _ => return,
++        };
++        let uncertain_ax = step["code"] == "ax_outcome_unknown";
++        let delivery = match result.map(|action| action.route) {
++            _ if uncertain_ax => "ax",
++            Some(ActionRoute::Accessibility) => "ax",
++            Some(ActionRoute::SyntheticEvents | ActionRoute::GlobalInput) => "pointer",
++            _ => "unknown",
++        };
++        let dispatch = match result.map(|action| action.effect) {
++            _ if uncertain_ax || !ok => "unknown",
++            Some(ActionEffect::Confirmed) => "verified",
++            _ => "dispatched",
++        };
++        current.click = Some(json!({
++            "requestedCount": count, "delivery": delivery, "dispatch": dispatch,
++            "axOutcomeUnknown": uncertain_ax
++        }));
++    }
++
+     pub fn receipt(&mut self, ok: bool) {
+         let end = self.elapsed();
+         let step = self.steps.last_mut().expect("dispatch before receipt");
+@@ -157,6 +198,15 @@ impl Journal {
+     }
+
+     pub fn finish(mut self, ready: Option<(&View, &Camera)>) -> Value {
++        // The Live preview can outlast a popup. Consult the existing bounded
++        // native event history before returning the single-click receipt.
++        if let Some((pid, epoch)) = self.click_start {
++            if let Some(click) = self.steps.last_mut().and_then(|step| step.click.as_mut()) {
++                if cua_driver_core::desktop_state::desktop().transient_closed_since(epoch, pid) {
++                    click["transientClosed"] = json!(true);
++                }
++            }
++        }
+         let attempted = self.steps.len();
+         let completed = self
+             .steps
+@@ -214,6 +264,29 @@ impl Journal {
+ mod tests {
+     use super::*;
+
++    #[test]
++    fn click_evidence_distinguishes_uncertain_ax_from_verified_double_click() {
++        let mut log = Journal::new(2);
++        let readback = serde_json::from_value(json!({
++            "effect": "confirmed", "route": "accessibility", "summary": "private"
++        })).unwrap();
++        log.begin_step("double_click");
++        log.click_result(Some(&readback), &Value::Null, true);
++        log.receipt(true);
++        log.begin_step("click");
++        log.click_result(None, &json!({
++            "code": "ax_outcome_unknown", "message": "private"
++        }), false);
++        log.receipt(false);
++        let reply = log.finish(None);
++        let steps = &reply["_meta"]["ai.cua/live"]["timeline"]["steps"];
++        assert_eq!(steps[0]["click"]["requestedCount"], 2);
++        assert_eq!(steps[0]["click"]["dispatch"], "verified");
++        assert_eq!(steps[1]["click"]["dispatch"], "unknown");
++        assert_eq!(steps[1]["click"]["delivery"], "ax");
++        assert!(!reply.to_string().contains("private"));
++    }
++
+     #[test]
+     fn browser_batch_keeps_the_first_error_and_skipped_step_count() {
+         let mut log = Journal::new(3);
+diff --git a/libs/cua-driver/rust/crates/cua-driver/src/live/mod.rs b/libs/cua-driver/rust/crates/cua-driver/src/live/mod.rs
+index 98645d9..1656b1c 100644
+--- a/libs/cua-driver/rust/crates/cua-driver/src/live/mod.rs
++++ b/libs/cua-driver/rust/crates/cua-driver/src/live/mod.rs
+@@ -1042,6 +1042,7 @@ impl Live {
+             {
+                 break;
+             }
++            log.track_click(view.pid);
+             let dispatch = self.dispatch(view.window, action.session(), step);
+             #[cfg(target_os = "windows")]
+             let dispatch = platform_windows::input::mouse::ClickAnchor::scope(
+@@ -1065,6 +1066,7 @@ impl Live {
+                 && dispatched(direct, &data)
+                 && !matches!(effect, Some(ActionEffect::Refused | ActionEffect::Partial));
+             let step = &data["steps"][0];
++            log.click_result(outcome, step, ok);
+             if ok {
+                 log.action(action, outcome, step);
+             } else {
+@@ -1199,10 +1201,9 @@ impl Live {
+                 .as_str()
+                 .filter(|s| !s.trim().is_empty())
+                 .unwrap_or(&r.text);
+-            let (text, truncated) = context::compact(raw, &data["elements"]);
+             (
+-                text,
+-                truncated || data["degraded"] == true || data["truncated"] == true,
++                context::compact(raw, &data["elements"]),
++                data["degraded"] == true || data["truncated"] == true,
+             )
+         };
+         let view = View {
+diff --git a/libs/cua-driver/rust/crates/platform-macos/src/input/ax_actions.rs b/libs/cua-driver/rust/crates/platform-macos/src/input/ax_actions.rs
+index ffc546d..191d6a3 100644
+--- a/libs/cua-driver/rust/crates/platform-macos/src/input/ax_actions.rs
++++ b/libs/cua-driver/rust/crates/platform-macos/src/input/ax_actions.rs
+@@ -12,22 +12,16 @@ fn is_selectable_container_role(role: &str) -> bool {
+     matches!(role, "AXRow" | "AXCell" | "AXListItem" | "AXImage")
+ }
+
+-/// Select the nearest list-like element at or above `element_ptr` and confirm
+-/// the write through `AXSelected` read-back.
+-///
+-/// Finder and other AppKit collection views commonly expose an item's label as
+-/// an actionable child (`AXTextField`) while the selectable object is its
+-/// parent `AXRow`. Neither object necessarily advertises `AXPress`, and Finder
+-/// can return `kAXErrorCannotComplete` for a press on the row. A pointer click
+-/// selects that row, so the AX equivalent is to set the row's `AXSelected`
+-/// attribute rather than treating the failed press as terminal.
+-///
+-/// Finder icon views expose each selectable file directly as an `AXImage` with
+-/// an `AXSelected` attribute, so that role is included alongside the standard
+-/// row-like containers. The fallback remains bounded and requires a successful
+-/// `AXSelected=true` read-back, so an arbitrary failed image/button press cannot
+-/// become a claimed success.
+-pub fn select_nearest_container(element_ptr: usize) -> Option<String> {
++#[derive(Debug, thiserror::Error)]
++#[error("Unconfirmed AX mutation")]
++pub(crate) struct UnknownAxMutation;
++
++/// Select the nearest writable container before attempting any press.
++/// Only Ok(None) permits another route. After a write the read-back either
++/// confirms selection or leaves the gesture uncertain.
++pub(crate) fn select_nearest_container(
++    element_ptr: usize,
++) -> Result<Option<String>, UnknownAxMutation> {
+     let mut current = element_ptr as AXUIElementRef;
+     let mut owns_current = false;
+
+@@ -35,30 +29,32 @@ pub fn select_nearest_container(element_ptr: usize) -> Option<String> {
+         let role = unsafe { copy_string_attr(current, "AXRole") }.unwrap_or_default();
+         if is_selectable_container_role(&role)
+             && unsafe { copy_bool_attr(current, "AXSelected") }.is_some()
++            && unsafe { is_attribute_settable(current, "AXSelected") }
+         {
+-            let err = unsafe { set_bool_attr_true(current, "AXSelected") };
+-            if err == kAXErrorSuccess
+-                && unsafe { copy_bool_attr(current, "AXSelected") } == Some(true)
+-            {
+-                if owns_current {
+-                    unsafe { CFRelease(current as CFTypeRef) };
+-                }
+-                return Some(role);
++            unsafe { set_bool_attr_true(current, "AXSelected") };
++            let selected = unsafe { copy_bool_attr(current, "AXSelected") } == Some(true);
++            if owns_current {
++                unsafe { CFRelease(current as CFTypeRef) };
++            }
++            if !selected {
++                return Err(UnknownAxMutation);
+             }
++            return Ok(Some(role));
+         }
+
+         let parent = unsafe { copy_element_attr(current, "AXParent") };
+         if owns_current {
+             unsafe { CFRelease(current as CFTypeRef) };
+         }
+-        current = parent?;
++        let Some(parent) = parent else { return Ok(None) };
++        current = parent;
+         owns_current = true;
+     }
+
+     if owns_current {
+         unsafe { CFRelease(current as CFTypeRef) };
+     }
+-    None
++    Ok(None)
+ }
+
+ /// A retained selection context for proving the settled result of a modified
+diff --git a/libs/cua-driver/rust/crates/platform-macos/src/input/mouse.rs b/libs/cua-driver/rust/crates/platform-macos/src/input/mouse.rs
+index 0489029..3c2d412 100644
+--- a/libs/cua-driver/rust/crates/platform-macos/src/input/mouse.rs
++++ b/libs/cua-driver/rust/crates/platform-macos/src/input/mouse.rs
+@@ -471,6 +471,18 @@ extern "C" {
+     fn CGAssociateMouseAndMouseCursorPosition(connected: bool) -> i32;
+ }
+
++// A primer outside an AppKit window can dismiss a transient menu.
++// Apply this policy to point, row, field and guarded clicks alike.
++fn needs_chromium_primer(pid: i32) -> bool {
++    crate::apps::bundle_id_for_pid(pid)
++        .as_deref()
++        .is_some_and(|bundle| {
++            crate::tools::is_chromium_identity(bundle)
++                || crate::browser::platform::is_chromium("", bundle)
++        })
++        || crate::browser::is_electron(pid)
++}
++
+ /// Like `click_at_xy` but also targets a specific window. Foreground delivery
+ /// uses the supplied window-local point with one public pid post. Background
+ /// delivery stamps the window-local point through SkyLight, with a public
+@@ -489,9 +501,12 @@ pub fn click_at_xy_with_window_local(
+     delivery: WindowClickDelivery,
+ ) -> anyhow::Result<()> {
+     match delivery {
+-        WindowClickDelivery::Background => {
++        WindowClickDelivery::Background if needs_chromium_primer(pid) => {
+             click_at_xy_chromium(pid, x, y, wx, wy, wid, count, modifiers)
+         }
++        WindowClickDelivery::Background => {
++            click_at_xy_native_mouse(pid, x, y, wx, wy, wid, count, modifiers)
++        }
+         WindowClickDelivery::Foreground => click_at_xy_inner(
+             pid,
+             (x, y),
+@@ -521,9 +536,12 @@ pub fn click_at_xy_with_window_local_if(
+     still_target: &dyn Fn() -> bool,
+ ) -> anyhow::Result<bool> {
+     match delivery {
+-        WindowClickDelivery::Background => {
++        WindowClickDelivery::Background if needs_chromium_primer(pid) => {
+             click_at_xy_chromium_if(pid, x, y, wx, wy, wid, 1, &[], still_target)
+         }
++        WindowClickDelivery::Background => {
++            native_click_if(pid, (x, y), (wx, wy), wid, 1, &[], still_target)
++        }
+         WindowClickDelivery::Foreground => click_at_xy_inner_if(
+             pid,
+             (x, y),
+@@ -918,16 +936,31 @@ pub fn click_at_xy_native_mouse(
+     count: usize,
+     modifiers: &[&str],
+ ) -> anyhow::Result<()> {
++    native_click_if(
++        pid, (screen_x, screen_y), (win_local_x, win_local_y), wid, count, modifiers, &|| true,
++    )
++    .map(drop)
++}
++
++fn native_click_if(
++    pid: i32,
++    screen: (f64, f64),
++    local: (f64, f64),
++    wid: u32,
++    count: usize,
++    modifiers: &[&str],
++    still_target: &dyn Fn() -> bool,
++) -> anyhow::Result<bool> {
+     let primer_ms = cua_driver_core::pacing::mouse_primer_settle().as_millis() as u64;
+     let hold_ms = cua_driver_core::pacing::click_gap().as_millis() as u64;
+     let multi_ms = cua_driver_core::pacing::multi_click_gap().as_millis() as u64;
+     let route_plan = native_mouse_click_route_plan(
+-        (screen_x, screen_y),
+-        (win_local_x, win_local_y),
++        screen,
++        local,
+         count,
+         (primer_ms, hold_ms, multi_ms),
+     );
+-    post_background_click_route_plan_if(pid, wid, route_plan, modifiers, &|| true).map(drop)
++    post_background_click_route_plan_if(pid, wid, route_plan, modifiers, still_target)
+ }
+
+ /// Post the route plan for the Chromium-compatible background left-click
+@@ -2792,6 +2825,48 @@ mod tests {
+         assert_eq!(plan[4].delay_after_ms, 0);
+     }
+
++    #[test]
++    fn appkit_click_entry_keeps_explicit_count_without_an_off_window_click() {
++        for count in [1, 2, 3] {
++            let capture = Capture::start(true);
++            click_at_xy_with_window_local(
++                std::process::id() as i32,
++                100.0,
++                100.0,
++                10.0,
++                10.0,
++                7,
++                count,
++                &[],
++                WindowClickDelivery::Background,
++            )
++            .unwrap();
++            assert_eq!(capture.posted().len(), 1 + 2 * count);
++            assert!(capture.locations().iter().all(|pt| *pt == (100.0, 100.0)));
++        }
++    }
++
++    #[test]
++    fn guarded_native_click_checks_before_the_only_button_pair() {
++        for accepted in [true, false] {
++            let capture = Capture::start(true);
++            let sent = click_at_xy_with_window_local_if(
++                std::process::id() as i32,
++                100.0,
++                100.0,
++                10.0,
++                10.0,
++                7,
++                WindowClickDelivery::Background,
++                &|| accepted,
++            )
++            .unwrap();
++            assert_eq!(sent, accepted);
++            assert_eq!(capture.posted().len(), if accepted { 3 } else { 1 });
++            assert!(capture.locations().iter().all(|pt| *pt == (100.0, 100.0)));
++        }
++    }
++
+     #[test]
+     fn native_mouse_background_click_posts_once_with_window_routing() {
+         let capture = Capture::start(true);
+diff --git a/libs/cua-driver/rust/crates/platform-macos/src/tools/click.rs b/libs/cua-driver/rust/crates/platform-macos/src/tools/click.rs
+index 36087d0..4461518 100644
+--- a/libs/cua-driver/rust/crates/platform-macos/src/tools/click.rs
++++ b/libs/cua-driver/rust/crates/platform-macos/src/tools/click.rs
+@@ -31,6 +31,7 @@ use crate::ax::bindings::{
+     kAXErrorSuccess, AXUIElementPerformAction, AXUIElementRef,
+ };
+ use crate::focus_guard;
++use crate::input::ax_actions::UnknownAxMutation;
+ use crate::window_change_detector::WindowChangeDetector;
+ use core_foundation::base::{CFEqual, CFRelease, CFTypeRef, TCFType};
+ use cua_driver_core::security_prompt::PromptInput;
+@@ -899,8 +900,8 @@ fn pixel_activation_policy(
+     }
+ }
+
+-/// Preserve the frontmost pid observed before a failed background PX hit-test
+-/// AX dispatch when the target is still frontmost on fallthrough to the raw
++/// Preserve the frontmost pid observed before the read-only AX hit-test
++/// when the target is already frontmost on fallthrough to the raw
+ /// pixel path, so the pixel path restores the user's app instead of treating
+ /// the focus-stealing target as the prior frontmost app.
+ fn effective_prior_front(
+@@ -1545,6 +1546,7 @@ impl super::backend::Native {
+             )
+         }) {
+             let focus_only = action == "focus";
++            hit_test_prior_front = focus_guard::prior_front();
+             let target = spawn_blocking(move || {
+                 resolve_hit_test_target(pid, hit_test_wid, screen_x, screen_y, focus_only)
+             })
+@@ -1559,7 +1561,6 @@ impl super::backend::Native {
+                     // the raw pixel path without double-suppression or an
+                     // observation wait.
+                     let prior_front = focus_guard::prior_front();
+-                    hit_test_prior_front = prior_front;
+                     let snapshot = WindowChangeDetector::snapshot(prior_front);
+                     let watch_page = watches_page_after_press();
+                     let dispatched = focus_guard::with_focus_suppressed(
+@@ -1575,42 +1576,19 @@ impl super::backend::Native {
+                     )
+                     .await;
+                     let changes = snapshot.detect_async().await;
+-                    match dispatched {
+-                        Ok(outcome) => {
+-                            if let Some(result) =
+-                                hit_test_press_result(&outcome, focus_only, &changes)
+-                            {
+-                                crate::cursor::overlay::send_command(
+-                                    cursor_key.clone(),
+-                                    cursor_overlay::OverlayCommand::ClickPulse {
+-                                        x: screen_x,
+-                                        y: screen_y,
+-                                    },
+-                                );
+-                                return result;
+-                            }
+-                            if focus_only {
+-                                return ToolResult::error(
+-                                    "Background PX focus is unavailable at the requested point."
+-                                        .to_owned(),
+-                                )
+-                                .with_structured(
+-                                    serde_json::json!({
+-                                        "code": "background_unavailable"
+-                                    }),
+-                                );
+-                            }
+-                        }
+-                        Err(error) if focus_only => {
+-                            return ToolResult::error(format!(
+-                                "Background PX focus failed: {error}"
+-                            ))
+-                            .with_structured(serde_json::json!({
+-                                "code": "background_unavailable"
+-                            }));
+-                        }
+-                        Err(_) => {}
++                    // Only resolution can miss without mutating. Once the worker
++                    // owns the press, even a lost reply must end this gesture.
++                    let outcome = dispatched.unwrap_or(HitTestPress::Unknown);
++                    if !matches!(outcome, HitTestPress::Unknown) {
++                        crate::cursor::overlay::send_command(
++                            cursor_key.clone(),
++                            cursor_overlay::OverlayCommand::ClickPulse {
++                                x: screen_x,
++                                y: screen_y,
++                            },
++                        );
+                     }
++                    return hit_test_press_result(&outcome, focus_only, &changes);
+                 }
+                 Ok(None) if focus_only => {
+                     return ToolResult::error(
+@@ -2156,6 +2134,14 @@ fn resolve_hit_test_target(
+     }
+ }
+
++fn attempt_ax_once(perform: impl FnOnce() -> crate::ax::bindings::AXError) -> HitTestPress {
++    if perform() == crate::ax::bindings::kAXErrorSuccess {
++        HitTestPress::Acted
++    } else {
++        HitTestPress::Unknown
++    }
++}
++
+ /// Dispatch the AX mutation for a resolved background PX hit-test target.
+ fn dispatch_hit_test_target(
+     pid: i32,
+@@ -2180,7 +2166,7 @@ fn dispatch_hit_test_target(
+                 if AXUIElementPerformAction(item_ref, press.as_concrete_TypeRef())
+                     != kAXErrorSuccess
+                 {
+-                    return HitTestPress::Missed;
++                    return HitTestPress::Unknown;
+                 }
+                 let unchanged = page.is_some_and(|page| {
+                     page.settle(pressed_at) == crate::ax::web_effect::PageChange::Unchanged
+@@ -2189,18 +2175,14 @@ fn dispatch_hit_test_target(
+             }
+             HitTestTarget::Element(element) => {
+                 let element_ref = element.as_ptr() as AXUIElementRef;
+-                let delivered = if focus_only {
+-                    crate::input::ax_actions::focus_element(element_ref as usize).is_ok()
+-                } else {
+-                    let press = core_foundation::string::CFString::new("AXPress");
+-                    AXUIElementPerformAction(element_ref, press.as_concrete_TypeRef())
+-                        == kAXErrorSuccess
+-                };
+-                if delivered {
+-                    HitTestPress::Acted
+-                } else {
+-                    HitTestPress::Missed
+-                }
++                attempt_ax_once(|| {
++                    if focus_only {
++                        crate::ax::bindings::set_bool_attr_true(element_ref, "AXFocused")
++                    } else {
++                        let press = core_foundation::string::CFString::new("AXPress");
++                        AXUIElementPerformAction(element_ref, press.as_concrete_TypeRef())
++                    }
++                })
+             }
+         }
+     }
+@@ -2213,9 +2195,9 @@ fn hit_test_press_result(
+     outcome: &HitTestPress,
+     focus_only: bool,
+     changes: &crate::window_change_detector::Changes,
+-) -> Option<ToolResult> {
++) -> ToolResult {
+     let (mut text, suspicion) = match outcome {
+-        HitTestPress::Missed => return None,
++        HitTestPress::Unknown => return uncertain_ax_result(changes),
+         HitTestPress::Acted => {
+             let label = if focus_only { "focused" } else { "pressed" };
+             (
+@@ -2237,16 +2219,21 @@ fn hit_test_press_result(
+         }
+     };
+     text.push_str(&changes.result_suffix());
+-    Some(
+-        ToolResult::text(text)
+-            .with_structured(ax_click_structured("ax", false, suspicion, changes)),
+-    )
++    ToolResult::text(text).with_structured(ax_click_structured("ax", false, suspicion, changes))
++}
++
++// Neither stale-token recovery nor foreground escalation may resubmit a write.
++fn uncertain_ax_result(changes: &crate::window_change_detector::Changes) -> ToolResult {
++    let mut data = ax_click_structured("ax", false, None, changes);
++    data["code"] = serde_json::json!("ax_outcome_unknown");
++    ToolResult::error("AX action outcome unknown. Observe without retrying.")
++        .with_structured(data)
+ }
+
+ /// What the background PX hit-test did with the element under the point.
+ enum HitTestPress {
+-    /// Nothing: the routed pixel click takes over.
+-    Missed,
++    /// AX may have acted before reporting an error.
++    Unknown,
+     /// Pressed or focused the element under the point.
+     Acted,
+     /// Pressed an item of an open web popup in place of the pixel click
+@@ -2529,6 +2516,7 @@ impl ElementClick {
+                 ToolResult::text(msg).with_structured(structured)
+             }
+
++            Err(e) if e.is::<UnknownAxMutation>() => uncertain_ax_result(&changes),
+             Err(e) => self.error(e, "AX action"),
+         };
+         ElementClickOutcome::Done(result)
+@@ -2926,40 +2914,39 @@ unsafe fn ancestor_roles(element: AXUIElementRef) -> Vec<String> {
+
+ /// Focus a text-entry element for a click, proving it by read-back
+ /// ([`element_has_keyboard_focus`], the check `type_text` and `press_key` make
+-/// before they type). When the `AXFocused` write does not stick, a pointer
+-/// click at the control's centre follows and is checked the same way.
++/// before they type). Choose the pointer only before any focus write, when
++/// the attribute cannot be set. Poll either route without further writes.
+ ///
+ /// [`element_has_keyboard_focus`]: crate::input::ax_actions::element_has_keyboard_focus
+ fn focus_text_entry(
+     (element_ptr, idx): (usize, usize),
+     (pid, window_id): (i32, u32),
+-    (role, title): (&str, &str),
++    (role, _title): (&str, &str),
+     pixel: impl FnOnce() -> Option<SelectionPixelTarget>,
+     foreground: bool,
+ ) -> anyhow::Result<AxClickOutcome> {
+     let has_focus = |ptr| crate::input::ax_actions::element_has_keyboard_focus(pid, ptr);
+-    let focused_by_ax = crate::input::ax_actions::with_confirmed_key_focus(
+-        Some(element_ptr),
+-        crate::input::ax_actions::focus_element,
+-        has_focus,
+-        || Ok(()),
+-    )
+-    .is_ok();
+-    if focused_by_ax {
++    let focused = has_focus(element_ptr);
++    if focused || unsafe {
++        crate::ax::bindings::is_attribute_settable(element_ptr as AXUIElementRef, "AXFocused")
++    } {
++        if !focused {
++            crate::input::ax_actions::focus_element(element_ptr).map_err(|_| UnknownAxMutation)?;
++            crate::input::ax_actions::with_confirmed_key_focus(
++                Some(element_ptr),
++                |_| Ok(()),
++                has_focus,
++                || Ok(()),
++            )
++            .map_err(|_| UnknownAxMutation)?;
++        }
+         return Ok(AxClickOutcome::verified(
+-            format!(
+-                "✅ Focused [{idx}] {role} \"{title}\": a text control has no AXPress, so the \
+-                 click set keyboard focus, confirmed by AX read-back."
+-            ),
++            format!("✅ Confirmed keyboard focus on [{idx}] {role}."),
+             false,
+         ));
+     }
+     let Some(target) = pixel() else {
+-        anyhow::bail!(
+-            "{role} has no AXPress and did not take keyboard focus from an AXFocused write; \
+-             no pointer route to its centre was available, so nothing else was delivered. \
+-             Take a fresh snapshot and click it by pixel"
+-        );
++        anyhow::bail!("{role} has no writable focus attribute or pointer target");
+     };
+     crate::input::mouse::click_at_xy_with_window_local(
+         pid,
+@@ -2982,19 +2969,13 @@ fn focus_text_entry(
+     let (x, y) = (target.screen_x, target.screen_y);
+     if focused_by_pointer {
+         return Ok(AxClickOutcome::verified(
+-            format!(
+-                "✅ Focused [{idx}] {role} \"{title}\" with a pointer click at its centre \
+-                 ({x:.0}, {y:.0}): the AXFocused write did not stick; focus confirmed by AX \
+-                 read-back."
+-            ),
++            format!("✅ Confirmed focus on [{idx}] {role} after a pointer click at ({x:.0}, {y:.0})."),
+             true,
+         ));
+     }
+     Ok(AxClickOutcome {
+         summary: format!(
+-            "📨 Clicked [{idx}] {role} \"{title}\" at its centre ({x:.0}, {y:.0}), but neither \
+-             that click nor an AXFocused write gave it keyboard focus; the application still \
+-             reports another element focused."
++            "Sent one pointer click to [{idx}] {role} at ({x:.0}, {y:.0}). Focus unconfirmed."
+         ),
+         needs_webkit_delay: false,
+         unadvertised: false,
+@@ -3039,7 +3020,7 @@ fn perform_ax_click(
+         Dispatch::current().admit()?;
+         if modifiers.is_empty() {
+             if let Some(selected_role) =
+-                crate::input::ax_actions::select_nearest_container(element_ptr)
++                crate::input::ax_actions::select_nearest_container(element_ptr)?
+             {
+                 return Ok(AxClickOutcome::verified(
+                     format!(
+@@ -3279,8 +3260,6 @@ fn perform_ax_click(
+                 pressed_at,
+             });
+         }
+-        // Checked before the row-selection fallback, which writes AXSelected
+-        // on an ancestor: a toggle whose press landed needs no other write.
+         if let Some(before) = toggle_before.filter(|_| press_error_may_have_acted(err)) {
+             if let Some(now) = settled_value(
+                 |now| toggle_press_shows(role, &before, now),
+@@ -3299,28 +3278,7 @@ fn perform_ax_click(
+                 ));
+             }
+         }
+-        // Finder rows can advertise a press that fails. Only try a
+-        // selection if we haven't already tried it, and the failed press
+-        // hasn't closed the window, opened a sheet or invalidated the row.
+-        if ax_action == "AXPress"
+-            && !unadvertised_press
+-            && modifiers.is_empty()
+-            && click.element.observed_identity_is_current()
+-            && ensure_sheet_target(&click.element).is_ok()
+-            && Dispatch::current().admit().is_ok()
+-        {
+-            if let Some(selected_role) =
+-                crate::input::ax_actions::select_nearest_container(element_ptr)
+-            {
+-                return Ok(AxClickOutcome::verified(
+-                    format!(
+-                        "✅ Selected nearest {selected_role} for [{idx}] {role} \"{title}\" \
+-                         after AXPress returned {err}; confirmed AXSelected=true."
+-                    ),
+-                    false,
+-                ));
+-            }
+-        }
++        // Read back only. An AXSelected fallback could activate another row.
+         // A button that closes its own window (a dialog's OK, an open panel's
+         // Open) or opens an attached/nested modal sheet over it (e.g. a Save
+         // button raising an "already exists — Replace?" confirmation sheet) can
+@@ -3365,7 +3323,7 @@ fn perform_ax_click(
+                 pressed_at,
+             });
+         }
+-        anyhow::bail!("AXUIElementPerformAction({ax_action}) returned {err}");
++        return Err(UnknownAxMutation.into());
+     }
+
+     let mut summary = format!("✅ Performed {ax_action} on [{idx}] {role} \"{title}\".");
+@@ -4403,15 +4361,17 @@ mod tests {
+                 .to_owned()
+         };
+
+-        assert!(
+-            hit_test_press_result(&HitTestPress::Missed, false, &Changes::no_change()).is_none()
+-        );
+-        assert!(
+-            hit_test_press_result(&HitTestPress::Missed, true, &Changes::no_change()).is_none()
+-        );
++        let mut activations = 0;
++        let outcome = attempt_ax_once(|| {
++            activations += 1;
++            crate::ax::bindings::kAXErrorCannotComplete
++        });
++        let uncertain = hit_test_press_result(&outcome, false, &Changes::no_change());
++        assert_eq!(activations, 1);
++        assert_eq!(uncertain.is_error, Some(true));
++        assert_eq!(uncertain.structured_content.unwrap()["code"], "ax_outcome_unknown");
+
+-        let quiet = hit_test_press_result(&HitTestPress::Acted, false, &Changes::no_change())
+-            .expect("acted result");
++        let quiet = hit_test_press_result(&HitTestPress::Acted, false, &Changes::no_change());
+         assert_eq!(
+             text_of(&quiet),
+             "✅ PX hit-test pressed the background element via AX."
+@@ -4426,8 +4386,7 @@ mod tests {
+             foreground_changed: true,
+             ..Changes::no_change()
+         };
+-        let fg_result = hit_test_press_result(&HitTestPress::Acted, false, &fg_changed)
+-            .expect("acted result with foreground change");
++        let fg_result = hit_test_press_result(&HitTestPress::Acted, false, &fg_changed);
+         assert!(text_of(&fg_result).ends_with(&fg_changed.result_suffix()));
+         assert!(text_of(&fg_result).contains("different app to become frontmost"));
+
+@@ -4435,8 +4394,7 @@ mod tests {
+             new_windows: vec![window(11)],
+             ..Changes::no_change()
+         };
+-        let opened_result = hit_test_press_result(&HitTestPress::Acted, false, &opened)
+-            .expect("acted result with new window");
++        let opened_result = hit_test_press_result(&HitTestPress::Acted, false, &opened);
+         assert!(text_of(&opened_result).ends_with(&opened.result_suffix()));
+         assert_eq!(
+             opened_result.structured_content.as_ref().unwrap()["new_windows"][0]["window_id"],
+@@ -4447,8 +4405,7 @@ mod tests {
+             earlier_new_windows: vec![window(12)],
+             ..Changes::no_change()
+         };
+-        let focused = hit_test_press_result(&HitTestPress::Acted, true, &earlier)
+-            .expect("focused result with earlier window");
++        let focused = hit_test_press_result(&HitTestPress::Acted, true, &earlier);
+         let focused_text = text_of(&focused);
+         assert!(focused_text.starts_with("✅ PX hit-test focused the background element via AX."));
+         assert!(focused_text.ends_with(&earlier.result_suffix()));
+@@ -4463,8 +4420,7 @@ mod tests {
+             role: "AXMenuItem".to_owned(),
+             unchanged: true,
+         };
+-        let popup_quiet = hit_test_press_result(&popup, false, &Changes::no_change())
+-            .expect("popup unchanged result");
++        let popup_quiet = hit_test_press_result(&popup, false, &Changes::no_change());
+         assert!(text_of(&popup_quiet).contains(BACKGROUND_WEB_NOOP_NOTE));
+         assert_eq!(
+             popup_quiet.structured_content.as_ref().unwrap()["effect"],
+@@ -4475,8 +4431,7 @@ mod tests {
+             "foreground"
+         );
+
+-        let popup_earlier = hit_test_press_result(&popup, false, &earlier)
+-            .expect("popup unchanged with earlier window");
++        let popup_earlier = hit_test_press_result(&popup, false, &earlier);
+         assert!(text_of(&popup_earlier).contains(BACKGROUND_WEB_NOOP_NOTE));
+         assert!(text_of(&popup_earlier).ends_with(&earlier.result_suffix()));
+         assert_eq!(
+@@ -4485,7 +4440,7 @@ mod tests {
+         );
+
+         let popup_opened =
+-            hit_test_press_result(&popup, false, &opened).expect("popup result with new window");
++            hit_test_press_result(&popup, false, &opened);
+         let popup_opened_text = text_of(&popup_opened);
+         assert!(!popup_opened_text.contains(BACKGROUND_WEB_NOOP_NOTE));
+         assert!(popup_opened_text.ends_with(&opened.result_suffix()));
+diff --git a/libs/cua-driver/rust/crates/platform-macos/src/tools/mod.rs b/libs/cua-driver/rust/crates/platform-macos/src/tools/mod.rs
+index c84ea73..7643d07 100644
+--- a/libs/cua-driver/rust/crates/platform-macos/src/tools/mod.rs
++++ b/libs/cua-driver/rust/crates/platform-macos/src/tools/mod.rs
+@@ -31,6 +31,7 @@ mod scroll;
+ mod set_value;
+ pub(crate) mod set_window_frame;
+ mod type_text;
++pub(crate) use type_text::is_chromium_identity;
+
+ use cua_driver_core::config_tools::{DriverConfig, SessionConfigRegistry};
+ use cua_driver_core::{

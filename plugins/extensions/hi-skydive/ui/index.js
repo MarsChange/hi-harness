@@ -119,8 +119,8 @@ const labels = {
   stop: ['停止本次操作', 'Stop computer use'],
   cursor: ['显示助手光标', 'Show agent cursor'],
   cursorHint: [
-    '后台操作时，彩色光标标出助手的目标，不会拦截你的点击或按键。前台和桌面操作仍可能移动系统指针或切换焦点。',
-    'A colored pointer shows background actions without intercepting your clicks or keystrokes. Foreground and desktop actions can still move the system pointer or change focus.',
+    '光标在两次后台操作之间保持显示，不会拦截你的点击或按键。转圈表示正在观察或思考，暂停图标表示等待确认。前台和桌面操作仍可能移动系统指针或切换焦点。',
+    'The pointer stays visible between background actions without intercepting clicks or keystrokes. A spinner means the agent is observing or planning. A pause icon means it needs approval. Foreground and desktop actions can still move the system pointer or change focus.',
   ],
   drive: ['前台桌面操作', 'Foreground control'],
   driveHint: [

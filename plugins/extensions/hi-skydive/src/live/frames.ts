@@ -66,6 +66,7 @@ export class CuaFrameSource implements LiveFrameSource {
   #seq = 0;
   #latest: Observation | undefined;
   #window: string | undefined;
+  #generation = 1;
   #stopped = false;
   #reading = false;
   constructor(
@@ -106,18 +107,30 @@ export class CuaFrameSource implements LiveFrameSource {
       if (!['observed', 'sent', 'executed'].includes(String(result.status))) return result;
       this.signal.throwIfAborted();
       if (this.#stopped) throw new LiveFailure('stopped');
-      if (image || result.ax) this.#latest = this.#accept(result, image);
+      if (image || result.ax)
+        this.#latest = this.#accept(result, image, typeof object(input).view === 'string');
       return result;
     } finally {
       this.#reading = false;
     }
   }
-  #accept(result: Fields, image?: string): Observation | undefined {
+  #accept(result: Fields, image: string | undefined, action: boolean): Observation | undefined {
+    // Only the private Computer reply to a consumed view may advance by
+    // one generation. Display names can be identical across documents.
+    const generation = result.windowGeneration ?? 1;
+    const transition =
+      action &&
+      result.status === 'sent' &&
+      this.#window !== undefined &&
+      generation === this.#generation + 1;
     if (
       typeof result.window !== 'string' ||
-      (this.#window !== undefined && result.window !== this.#window)
+      (!transition &&
+        (generation !== this.#generation ||
+          (this.#window !== undefined && result.window !== this.#window)))
     )
       throw new LiveFailure('target_lost');
+    if (transition) this.#generation++;
     this.#window = result.window;
     if (typeof result.controls !== 'string' || protectedControls(result.controls))
       throw new LiveFailure('secure_input');
@@ -152,10 +165,13 @@ export class CuaFrameSource implements LiveFrameSource {
         frame: {
           seq,
           companionSeq: seq,
-          frameGen: 1,
+          frameGen: this.#generation,
           ts: Date.now(),
           controls: result.controls,
           ax: {
+            ...(ax.menu === true && { menu: true }),
+            ...(ax.menu === true &&
+              typeof ax.contextItem === 'string' && { contextItem: ax.contextItem.slice(0, 120) }),
             change: ax.change,
             ...(ax.partial === true && { partial: true }),
             ...(targets && { targets }),
@@ -218,6 +234,32 @@ export class CuaFrameSource implements LiveFrameSource {
         (l) => l.x >= 0 && l.x < width && l.y >= 0 && l.y < height && l.width > 0 && l.height > 0,
       );
     const ocr = labels.map((l) => l.text);
+    let panel: LiveFrame['panel'];
+    if (result.panel) {
+      const { x, y, width: w, height: h } = object(result.panel);
+      if (
+        typeof x !== 'number' ||
+        typeof y !== 'number' ||
+        typeof w !== 'number' ||
+        typeof h !== 'number' ||
+        ![x, y, w, h].every(Number.isFinite) ||
+        x < 0 ||
+        y < 0 ||
+        w <= 0 ||
+        h <= 0 ||
+        x + w > 1.000001 ||
+        y + h > 1.000001
+      )
+        throw new LiveFailure('invalid_mapping');
+      panel = {
+        x,
+        y,
+        width: w,
+        height: h,
+        ...(object(result.panel).focused === true && { focused: true }),
+        ...(object(result.panel).panelOnly === true && { panelOnly: true }),
+      };
+    }
     return {
       view: result.view,
       scaleX,
@@ -225,10 +267,16 @@ export class CuaFrameSource implements LiveFrameSource {
       frame: {
         seq,
         companionSeq: seq,
-        frameGen: 1,
+        frameGen: this.#generation,
         ts: positive(vision.capturedAt),
         jpeg,
+        ...(panel && { panel }),
         ...(readOnly && { readOnly }),
+        ...(this.#generation > 1 && result.clickOnly === true && { clickOnly: true }),
+        ...(this.#generation > 1 &&
+          typeof result.closeRow === 'number' &&
+          Number.isSafeInteger(result.closeRow) &&
+          result.closeRow >= 0 && { closeRow: result.closeRow }),
         width,
         height,
         controls: result.controls,

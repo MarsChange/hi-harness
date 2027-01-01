@@ -22,12 +22,11 @@ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 */
-import { randomUUID } from 'node:crypto';
 import { setTimeout as delay } from 'node:timers/promises';
 import { SignatureWindow, commandSignature } from './cycle.js';
 import { LiveGrammarParser } from './grammar.js';
 import { LiveLedger } from './ledger.js';
-import { ground, useAccessibility } from './grounding.js';
+import { ground, ObservationRoute } from './grounding.js';
 import { axPrompt, cropPrompt, fastPrompt, slowPrompt } from './prompts.js';
 import { object } from '../stdio.js';
 
@@ -115,9 +114,10 @@ export class LiveLoop {
       throw new LiveFailure('invalid_task');
     this.#closed = true;
     const { executor, model, frames, signal } = this.options;
-    const taskId = randomUUID(),
+    const taskId = model.taskId,
       start = Date.now();
-    const ledger = new LiveLedger(text.trim());
+    const ledger = new LiveLedger(text.trim(), model.continuous);
+    let route = new ObservationRoute(text);
     const cycleWindow = new SignatureWindow();
     const decisions = { ax: 0, vision: 0, crop: 0, slow: 0, recoveries: 0 };
     let requireVision = false,
@@ -163,10 +163,11 @@ export class LiveLoop {
         signal.throwIfAborted();
         if (currentFrame.secureInput) throw new LiveFailure('secure_input');
         const axOnly =
-          !requireVision &&
-          !!currentFrame.ax &&
-          Date.now() - currentFrame.ts <= 5000 &&
-          useAccessibility(text, currentFrame.controls, currentFrame.ax);
+          currentFrame.ax?.menu === true ||
+          (!requireVision &&
+            !!currentFrame.ax &&
+            Date.now() - currentFrame.ts <= 5000 &&
+            route.preferAX(currentFrame));
         if (!axOnly && !currentFrame.jpeg) {
           stage = 'no_fresh_frame';
           currentFrame = await frames.withVision(currentFrame);
@@ -180,7 +181,7 @@ export class LiveLoop {
         requireVision = false;
         const mode = axOnly ? 'ax' : 'vision';
         decisions[mode]++;
-        const messages = ledger.messages(currentFrame, axOnly ? axPrompt : fastPrompt, mode);
+        const messages = ledger.request(currentFrame, axOnly ? axPrompt : fastPrompt, mode);
         for await (const delta of model.streamFast(messages, signal)) {
           signal.throwIfAborted();
           stage = 'invalid_command';
@@ -202,7 +203,7 @@ export class LiveLoop {
           async (crop, target) => {
             decisions.crop++;
             const answer = await model.completeSlow(
-              ledger.messages(crop, cropPrompt, 'crop', target),
+              ledger.request(crop, cropPrompt, 'crop', target),
               signal,
             );
             account();
@@ -213,6 +214,8 @@ export class LiveLoop {
         );
         signal.throwIfAborted();
         if (!grounded && axOnly) {
+          if (currentFrame.ax?.menu) return end('paused', 'panel_restricted');
+          if (model.continuous && proposed.verb === 'vision') route.requestVision(currentFrame);
           ledger.append('AX did not identify a unique target. No input sent. Use the full image.');
           requireVision = true;
           continue;
@@ -263,6 +266,12 @@ export class LiveLoop {
           stage = 'no_fresh_frame';
           const before = currentFrame;
           currentFrame = await this.#postFrame(result, preStepLatestSeq);
+          if (before.frameGen !== currentFrame.frameGen) {
+            route = new ObservationRoute(text);
+            cycleWindow.clear();
+            cyclePeriod = 0;
+          }
+          ledger.record(result, before, currentFrame);
           // Repeating scroll across changing pages is progress. Keep the
           // guard armed when the list actually stops moving.
           if (
@@ -321,7 +330,7 @@ export class LiveLoop {
         }
         decisions.slow++;
         const review = await model.completeSlow(
-          ledger.messages(currentFrame, slowPrompt, 'review'),
+          ledger.request(currentFrame, slowPrompt, 'review'),
           signal,
         );
         account();

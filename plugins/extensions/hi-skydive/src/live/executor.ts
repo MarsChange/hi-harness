@@ -1,6 +1,7 @@
 import type { JsonValue } from '@hi-harness/plugin-sdk';
 import type { CuaFrameSource } from './frames.js';
 import { LiveFailure } from './types.js';
+import { object } from '../stdio.js';
 import type { LiveExecutor, LiveActionResult, LiveCommand, LiveFrame } from './types.js';
 
 function mapCommand(
@@ -105,10 +106,17 @@ export class CuaExecutor implements LiveExecutor {
         error: String(status),
       };
     const settled = this.frames.latest();
+    const { x, y } = result.panelPoint ? object(result.panelPoint) : {};
     return {
       ...base,
       ok: true,
       dispatch: status,
+      ...(typeof x === 'number' &&
+        typeof y === 'number' &&
+        x >= 0 &&
+        x < 1 &&
+        y >= 0 &&
+        y < 1 && { panelPoint: { x, y } }),
       ...(settled && { settledFrameSeq: settled.companionSeq }),
     };
   }

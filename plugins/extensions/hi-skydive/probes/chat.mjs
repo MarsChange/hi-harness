@@ -94,7 +94,10 @@ export async function probeChat({
       'available',
       'The fixture requires an authorized Hi-Skydive driver',
     );
-    child = spawn(path + '/MacOS/' + name, [], { stdio: ['pipe', 'pipe', 'inherit'] });
+    const handoff = process.argv.includes('--handoff');
+    child = spawn(path + '/MacOS/' + name, handoff ? ['--handoff'] : [], {
+      stdio: ['pipe', 'pipe', 'inherit'],
+    });
     await wait(1200);
     if (dock) {
       child.stdin.write('minimize\n');
@@ -134,6 +137,44 @@ export async function probeChat({
       child.stdin.write('verify\n');
       const [line] = await once(child.stdout, 'data', { signal: AbortSignal.timeout(3000) });
       assert.equal(line.toString().trim(), 'verified');
+    } else if (handoff) {
+      const receipt = await call(
+        'computer',
+        {
+          action: 'task',
+          app: id,
+          open: true,
+          goal: 'Click Open details, then Return to list and verify Returned once.',
+        },
+        {
+          signal: controller.signal,
+          async complete({ prompt }) {
+            const { mode, untrustedWindow: view } = JSON.parse(prompt.split('\n\n').at(-1));
+            console.log(mode, view.seq);
+            if (view.seq === 1 || view.seq === 2) {
+              const label = view.seq === 1 ? 'Open details' : 'Return to list';
+              assert.ok(view.controls.includes(label));
+              return { text: 'click_label ' + JSON.stringify(label) };
+            }
+            if (mode !== 'review') assert.equal(view.seq, 3);
+            assert.match(view.controls, /Returned once/);
+            return {
+              text:
+                mode === 'review'
+                  ? JSON.stringify({
+                      goal_met: true,
+                      keep_running: false,
+                      next_plan: '',
+                      user_reply: 'Returned once',
+                    })
+                  : 'done "Returned once"',
+            };
+          },
+        },
+      );
+      assert.equal(receipt.status, 'completed', JSON.stringify(receipt));
+      assert.equal(receipt.actions, 2);
+      assert.equal(receipt.summary, 'Returned once');
     } else if (process.argv.includes('--windows')) {
       const listed = await run({ action: 'list_apps', app: id });
       assert.ok(listed.apps.some((app) => app.bundleId === id && app.running));

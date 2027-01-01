@@ -2,7 +2,7 @@ import AppKit
 import ImageIO
 import Vision
 
-// Only the previously authorized window is captured by the driver. This worker
+// The driver supplies the authorized window and any verified panel. This worker
 // has no screen capture API and accepts no paths or network URLs.
 enum WindowVision {
   private static func decode(_ input: [String: Any]) -> (CGImage, CGRect)? {
@@ -29,6 +29,28 @@ enum WindowVision {
     ).integral.intersection(full)
     guard let crop = image.cropping(to: rect) else { return nil }
     return (crop, full)
+  }
+
+  // Preserve the parent's full image coordinate space for OCR and crops.
+  // Both input images are independent window captures without desktop pixels.
+  static func overlay(_ input: [String: Any]) -> [String: Any] {
+    guard let (base, full) = decode(input), input["region"] == nil,
+      let panel = input["panel"] as? [String: Any], let (image, _) = decode(panel),
+      let x = panel["x"] as? Double, let y = panel["y"] as? Double,
+      let w = panel["width"] as? Double, let h = panel["height"] as? Double,
+      x >= 0, y >= 0, w > 0, h > 0, x + w <= 1.000001, y + h <= 1.000001,
+      let context = CGContext(data: nil, width: base.width, height: base.height,
+        bitsPerComponent: 8, bytesPerRow: 0, space: CGColorSpaceCreateDeviceRGB(),
+        bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue)
+    else { return ["error": "image"] }
+    context.draw(base, in: full)
+    context.draw(image, in: CGRect(x: x * full.width, y: (1 - y - h) * full.height,
+      width: w * full.width, height: h * full.height))
+    guard let combined = context.makeImage(),
+      let bytes = NSBitmapImageRep(cgImage: combined).representation(
+        using: .jpeg, properties: [.compressionFactor: 0.92]), bytes.count <= 3_145_680
+    else { return ["error": "image"] }
+    return ["image": "data:image/jpeg;base64," + bytes.base64EncodedString()]
   }
 
   // Include the window header in every comparison. Lists additionally

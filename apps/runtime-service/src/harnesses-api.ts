@@ -71,6 +71,7 @@ export interface RuntimeHarnessOptions extends RuntimeHostOptions {
       onDelta?(text: string): void;
     },
     onUsage: (usage: TokenUsage) => void,
+    sessionId?: string,
   ): Promise<RunResult>;
 }
 export type RuntimeHarnessHost = ConfiguredRuntimeHost & {
